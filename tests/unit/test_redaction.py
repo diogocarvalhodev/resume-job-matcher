@@ -10,6 +10,10 @@ from app.domain.redaction import redact_contacts
     [
         ("pessoa@example.com", "[EMAIL]"),
         ("E-mail: nome.sobrenome+cv@mail.example.com.br.", "E-mail: [EMAIL]."),
+        ("o'perfil@example.com", "[EMAIL]"),
+        ("pessoa!cv@example.com", "[EMAIL]"),
+        ("a#b$c&d*e/f=g?h^i`j{k|l}m~n@example.com", "[EMAIL]"),
+        ("mailto:pessoa@example.com,Python", "mailto:[EMAIL],Python"),
         ("(11) 90000-0000", "[PHONE]"),
         ("+55 11 90000-0000", "[PHONE]"),
         ("+5511900000000", "[PHONE]"),
@@ -54,7 +58,23 @@ def test_other_text_is_kept(text: str) -> None:
 
 @pytest.mark.parametrize(
     "chunk",
-    ["a", "a.", "a-", "a@", "@a.", "a.a@", "www.", "http://", "a.com/", "1", "1 ", "(11) ", "+55 "]
+    [
+        "a",
+        "a.",
+        "a-",
+        "a@",
+        "a'",
+        "a!",
+        "@a.",
+        "a.a@",
+        "www.",
+        "http://",
+        "a.com/",
+        "1",
+        "1 ",
+        "(11) ",
+        "+55 ",
+    ]
     + ["000.", "11 9", " \t-"],
 )
 def test_long_adversarial_text_is_fast(chunk: str) -> None:

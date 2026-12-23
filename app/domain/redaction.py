@@ -6,7 +6,9 @@ possessive quantifiers, bounded repetitions and a left boundary that limits star
 
 import re
 
-_EMAIL = re.compile(r"(?<![\w.+%-])[\w.+%-]++@[\w-]++(?:\.[\w-]++)++")
+# Every symbol allowed before the "@", so that no piece of an address is left behind.
+_LOCAL = r"[\w.!#$%&'’*+/=?^`{|}~-]"
+_EMAIL = re.compile(rf"(?<!{_LOCAL}){_LOCAL}++@[\w-]++(?:\.[\w-]++)++")
 
 _EXPLICIT_URL = re.compile(r"(?<!\w)(?:https?://|www\.)[^\s<>\"]++", re.IGNORECASE)
 _BARE_URL = re.compile(r"(?<![\w.-])[\w-]++(?:\.[\w-]++)++(?:/[^\s<>\"]*+)?")
