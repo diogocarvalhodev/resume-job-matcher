@@ -7,6 +7,12 @@ missing a term is better than inventing one.
 
 VOCABULARY_VERSION = "1"
 
+# Version numbers that may be glued to a form, as in "C++17" or ".NET8" (regular expressions).
+VERSION_SUFFIXES: dict[str, str] = {
+    "c++": "98|03|11|14|17|20|23",
+    **dict.fromkeys(("c#", ".net", "asp.net", "dotnet", "java", "node.js", "nodejs"), r"\d{1,2}"),
+}
+
 VOCABULARY: dict[str, tuple[str, ...]] = {
     # Languages
     "Python": ("python", "python3"),

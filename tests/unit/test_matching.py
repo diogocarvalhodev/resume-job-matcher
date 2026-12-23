@@ -77,3 +77,24 @@ def test_score_is_null_without_recognized_job_terms() -> None:
 def test_long_adversarial_text_is_fast() -> None:
     for chunk in ("a", "c+", ".net", "api ", "́", "ﷺ"):
         extract_terms((chunk * 20_000)[:20_000])
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("C++17 e C++ 20", ("C++",)),
+        ("C#12", ("C#",)),
+        (".NET8", (".NET",)),
+        (".NET 8.0", (".NET",)),
+        ("NodeJS20", ("Node.js",)),
+        ("Java17", ("Java",)),
+        ("C++/C#.", ("C++", "C#")),
+    ],
+)
+def test_versions_glued_to_the_name(text: str, expected: tuple[str, ...]) -> None:
+    assert extract_terms(text) == expected
+
+
+@pytest.mark.parametrize("text", ["C#sharp", "C#developer", "C++++", "C++abc", "C++123", "C##"])
+def test_symbol_names_respect_the_right_boundary(text: str) -> None:
+    assert extract_terms(text) == ()

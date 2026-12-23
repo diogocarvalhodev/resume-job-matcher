@@ -5,7 +5,7 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from app.domain.vocabulary import VOCABULARY
+from app.domain.vocabulary import VERSION_SUFFIXES, VOCABULARY
 
 
 def normalize(text: str) -> str:
@@ -15,10 +15,15 @@ def normalize(text: str) -> str:
     return " ".join(plain.casefold().split())
 
 
+def _form_pattern(form: str) -> str:
+    version = f"(?:{VERSION_SUFFIXES[form]})?" if form in VERSION_SUFFIXES else ""
+    # After "c++" or "c#" another symbol also breaks the word: "C++++" is not C++.
+    boundary = r"(?!\w)" if form[-1].isalnum() else r"(?![\w+#])"
+    return re.escape(form) + version + boundary
+
+
 def _pattern(forms: Iterable[str]) -> re.Pattern[str]:
-    # A form ending in a symbol ("c++", "c#") needs no right boundary, so "C++17" counts.
-    alternatives = (re.escape(form) + (r"(?!\w)" if form[-1].isalnum() else "") for form in forms)
-    return re.compile(rf"(?<!\w)(?:{'|'.join(alternatives)})")
+    return re.compile(rf"(?<!\w)(?:{'|'.join(map(_form_pattern, forms))})")
 
 
 _PATTERNS = {term: _pattern(forms) for term, forms in VOCABULARY.items()}
