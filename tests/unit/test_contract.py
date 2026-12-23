@@ -19,7 +19,21 @@ def parse(data: dict[str, Any]) -> LLMOutput:
 def test_valid_output() -> None:
     output = parse(payload())
 
+    assert output.summary == "Boa aderência."
     assert output.suggestions[0].term == "Python"
+    assert output.suggestions[0].action == "Descreva um projeto."
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+def test_blank_summary_is_refused(blank: str) -> None:
+    with pytest.raises(ValidationError):
+        parse(payload(summary=blank))
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+def test_blank_action_is_refused(blank: str) -> None:
+    with pytest.raises(ValidationError):
+        parse(payload(suggestions=[{"term": None, "action": blank}]))
 
 
 def test_limits_are_inclusive() -> None:

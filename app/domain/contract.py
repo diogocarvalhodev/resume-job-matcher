@@ -5,6 +5,12 @@ from collections.abc import Collection
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 
+def _require_text(value: str) -> str:
+    if not value.strip():
+        raise ValueError("text is blank")
+    return value
+
+
 class Suggestion(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -20,12 +26,22 @@ class Suggestion(BaseModel):
             raise ValueError("term is not one of the job terms")
         return term
 
+    @field_validator("action")
+    @classmethod
+    def action_is_not_blank(cls, action: str) -> str:
+        return _require_text(action)
+
 
 class LLMOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     summary: str = Field(max_length=600)
     suggestions: list[Suggestion] = Field(min_length=1, max_length=5)
+
+    @field_validator("summary")
+    @classmethod
+    def summary_is_not_blank(cls, summary: str) -> str:
+        return _require_text(summary)
 
 
 def parse_llm_output(raw: str, job_terms: Collection[str]) -> LLMOutput:
