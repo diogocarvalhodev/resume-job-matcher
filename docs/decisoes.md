@@ -63,3 +63,52 @@ A fixture de PostgreSQL temporário dos testes foi adaptada de network-asset-mon
 O banco guarda somente a saída validada da LLM, o modelo, a versão do prompt e os horários de criação e expiração. A chave é um HMAC-SHA256 com a chave da API e os seis campos codificados em uma lista JSON de ordem fixa, incluindo os textos depois da remoção de contatos. A lista preserva os limites entre os campos, e a troca da chave da API muda o hash. O banco usa seu próprio relógio para determinar a validade. A gravação seguinte elimina registros vencidos, e existe uma operação para apagar todos. A validade padrão é de 24 horas. O resultado pode citar partes dos textos, e duas chamadas simultâneas iguais podem consumir orçamento separadamente.
 
 O contrato rejeita caracteres que o PostgreSQL não armazena em JSONB, como o caractere nulo e substitutos Unicode isolados. A validação oculta os valores recebidos nas mensagens de erro. Se uma saída antiga deixar de passar pelo contrato, a leitura considera o cache ausente. Erros do banco nas leituras e gravações expõem somente o código fixo `cache_database_error`, sem encadear o erro original do banco, pois ele pode incluir partes do resultado.
+
+## 7. Tentativas, prazo e falhas da LLM
+
+O provedor fica atrás de uma interface pequena: recebe o pedido montado e devolve texto bruto, motivo de parada e uso de tokens. O serviço não conhece SDK, e valida a resposta com o mesmo código para o simulado e para um provedor real.
+
+Uma análise faz no máximo duas chamadas, cada uma com a própria reserva. A segunda repete o mesmo pedido, sem reenviar a saída inválida.
+
+| Resultado | Repete? | Erro final | Orçamento |
+|---|---|---|---|
+| Saída fora do contrato | sim | `llm_invalid_output` | custo real |
+| 429 | sim, após espera curta | `llm_unavailable` | devolvido |
+| 5xx | sim, após espera curta | `llm_unavailable` | reserva mantida |
+| Falha de conexão | sim | `llm_unavailable` | reserva mantida |
+| Demais 4xx | não | `llm_unavailable` | devolvido |
+| Recusa | não | `llm_refused` | custo real |
+| Saída cortada | não | `llm_invalid_output` | custo real |
+| Prazo esgotado | não | `llm_timeout` | reserva mantida |
+| Exceção não prevista do provedor | não | `llm_unavailable` | reserva mantida |
+
+- **Resposta sem uso de tokens** também mantém a reserva, mesmo que o texto seja válido.
+- **O prazo de 60 s é um só** para reservas, chamadas, acerto entre elas e espera. Ao estourar, a chamada é interrompida. `Retry-After` só é respeitado se couber no tempo restante; se não couber, a análise falha na hora. A leitura do cache, antes, e o último acerto e a gravação do cache, depois, ficam fora desse prazo.
+- **O banco é síncrono e roda em thread**, para não travar o loop. Uma thread não pode ser interrompida: se o prazo vencer durante a reserva, ela ainda pode ser gravada sem que haja chamada. O erro é para o lado seguro, porque a reserva continua contando.
+- **Cancelamento** interrompe a chamada e deixa a tentativa como reservada.
+- **Falha do banco:** na reserva, impede a chamada (`budget_database_error`); no acerto ou no cache, registra um código e a análise segue.
+- **Sem resultado parcial.** Se a LLM falhar, a análise falha, embora a nota já esteja calculada.
+- **Erros têm código fixo** e não encadeiam a exceção original. O erro de validação mostra nomes de campos inventados pela LLM, e uma mensagem do provedor pode citar o currículo.
+
+Os testes usam um loop cujo relógio salta até o próximo temporizador. O prazo testado é o do código de produção, sem espera real.
+
+## 8. Prompt injection
+
+Currículo e vaga são dados não confiáveis. Eles vão só na mensagem do usuário, codificados em JSON e já sem contatos; as instruções fixas ficam no `system`. A LLM não tem ferramentas nem executa ações.
+
+Pedir no prompt que ela ignore instruções dos textos ajuda, mas não é a defesa. A defesa que não depende da LLM é:
+
+- a nota e os termos são calculados antes, por código, e nada do que ela responde os altera;
+- campo extra, termo que não está na vaga e texto longo demais são recusados;
+- somente saída validada entra no cache.
+
+Limite: uma instrução maliciosa ainda pode piorar o texto do resumo ou das sugestões, inclusive com uma afirmação falsa como "nota 100". Esse texto passa no contrato; a nota devolvida continua a do código.
+
+**O que os testes simulados não provam:**
+
+- que um modelo real siga o prompt, resista a instruções maliciosas ou escreva sugestões boas;
+- com que frequência um modelo real sai do contrato, recusa ou corta a resposta;
+- que os erros, os motivos de parada e o uso de tokens de um provedor real sejam traduzidos corretamente para a interface;
+- que cancelar a chamada local interrompa o processamento ou a cobrança no provedor.
+
+Eles provam o que a aplicação faz diante de cada um desses resultados.
