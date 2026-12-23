@@ -3,7 +3,7 @@
 ## 1. Stack e infraestrutura
 
 - Python 3.12, FastAPI e Pydantic v2 para o contrato HTTP.
-- SQLAlchemy 2, Alembic e PostgreSQL 17 para persistência e migrações. A URL é lida de `DATABASE_URL`. A metadata começa vazia.
+- SQLAlchemy 2, Alembic e PostgreSQL 17 para persistência e migrações. A URL é lida de `DATABASE_URL`. A metadata descreve as tabelas de cache, orçamento diário e uso.
 - uv com dependências travadas, Ruff, mypy e pytest para um ambiente de desenvolvimento reproduzível.
 - Docker executa a API como usuário sem privilégios, com portas publicadas apenas em loopback.
 
@@ -11,7 +11,7 @@
 
 O tooling foi adaptado do projeto próprio `network-asset-monitor`: script de checagem, Makefile, Dockerfile, .dockerignore, Compose (API e banco), CI, .gitignore, .python-version, LICENSE, configuração do Alembic e das ferramentas, rota de saúde e respectivo teste.
 
-A estrutura de módulos, a metadata vazia do SQLAlchemy, a documentação e o exemplo de configuração foram escritos para este projeto. A configuração do banco usa o mesmo padrão de leitura de variável de ambiente da infraestrutura reaproveitada.
+A estrutura de módulos, a metadata do SQLAlchemy, a documentação e o exemplo de configuração foram escritos para este projeto. A configuração do banco usa o mesmo padrão de leitura de variável de ambiente da infraestrutura reaproveitada.
 
 ## 3. O que fica fora da LLM e por quê
 
@@ -44,3 +44,20 @@ E-mail, URL, CPF e telefone brasileiro viram marcadores. Na dúvida entre apagar
 - Uma URL termina em espaço, vírgula, ponto e vírgula ou barra vertical, para não levar junto as palavras vizinhas. Se o próprio endereço tiver um desses sinais, o resto fica.
 - O que estiver grudado antes de um e-mail por símbolo válido em endereço (como `|` ou `/`) é removido junto.
 
+## 5. Reserva e acerto de orçamento
+
+Antes de chamar o provedor, o banco cria a linha do dia UTC e do provedor, se necessário, e aumenta o comprometido somente se ainda couber no teto. O registro da tentativa entra na mesma transação. Se o registro falhar, a reserva também é desfeita. Se duas requisições disputam os últimos recursos, o PostgreSQL serializa as atualizações da mesma linha e reavalia a condição após a primeira efetivar a reserva. Uma recusa deixa o banco sem a reserva e sem o registro da tentativa.
+
+A transação termina antes de chamar o provedor. Depois, outra transação muda o estado da tentativa somente se ela ainda estiver reservada. Se houver dois acertos, apenas um consegue alterar esse estado e o total do dia. O dia usado no acerto é o dia que foi gravado na reserva, mesmo depois da meia-noite UTC.
+
+- Custo conhecido: substitui a reserva pelo custo real. Se o custo real ultrapassar a estimativa, o banco registra o custo real e produzimos um aviso em log.
+- Custo desconhecido: a reserva continua contando por inteiro. Se o processo morrer antes do acerto, a tentativa permanece reservada e compromete o orçamento daquele dia. O dia seguinte tem sua própria linha de orçamento.
+- Sem cobrança: devolve a reserva e registra custo zero.
+
+Tudo é calculado em micro-USD inteiros, com arredondamento para cima. Para estimar os tokens de entrada, somamos os bytes UTF-8 do system, da mensagem e do esquema JSON, mais 1024 tokens de margem. Somamos também o custo de max_tokens de saída. Os preços por milhão de tokens e a data de referência estão no código. O modelo simulado tem preço fictício e orçamento por provedor próprio. O teto é do aplicativo e a estimativa pode ser superada pelo custo real do provedor.
+
+A fixture de PostgreSQL temporário dos testes foi adaptada de network-asset-monitor/tests/integration/conftest.py. Os testes abrem conexões reais e sincronizam os pontos de disputa com barreiras, sem pausas artificiais.
+
+## 6. Cache de resultados validados
+
+O banco guarda somente a saída validada da LLM, o modelo, a versão do prompt e os horários de criação e expiração. A chave é um HMAC-SHA256 com a chave da API e os seis campos codificados em uma lista JSON de ordem fixa, incluindo os textos depois da remoção de contatos. A lista preserva os limites entre os campos, e a troca da chave da API muda o hash. O banco usa seu próprio relógio para determinar a validade. A gravação seguinte elimina registros vencidos, e existe uma operação para apagar todos. A validade padrão é de 24 horas. O resultado pode citar partes dos textos, e duas chamadas simultâneas iguais podem consumir orçamento separadamente.
