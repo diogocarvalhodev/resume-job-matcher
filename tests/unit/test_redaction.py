@@ -1,0 +1,67 @@
+from time import perf_counter
+
+import pytest
+
+from app.domain.redaction import redact_contacts
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("pessoa@example.com", "[EMAIL]"),
+        ("E-mail: nome.sobrenome+cv@mail.example.com.br.", "E-mail: [EMAIL]."),
+        ("(11) 90000-0000", "[PHONE]"),
+        ("+55 11 90000-0000", "[PHONE]"),
+        ("+5511900000000", "[PHONE]"),
+        ("11 9 0000 0000", "[PHONE]"),
+        ("11900000000", "[PHONE]"),
+        ("90000-0000", "[PHONE]"),
+        ("(11) 3000-0000", "[PHONE]"),
+        ("11 3000-0000", "[PHONE]"),
+        ("CPF 000.000.000-00.", "CPF [CPF]."),
+        ("000000000-00", "[CPF]"),
+        ("00000000000", "[CPF]"),
+        ("Veja https://example.com/perfil?a=1.", "Veja [URL]."),
+        ("(www.example.com)", "([URL])"),
+        ("linkedin.com/in/pessoa-exemplo", "[URL]"),
+        ("github.com/exemplo, pessoa.dev/cv", "[URL], [URL]"),
+        ("example.com.br", "[URL]"),
+    ],
+)
+def test_contacts_become_markers(text: str, expected: str) -> None:
+    assert redact_contacts(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Python 3.12",
+        "2019-2024",
+        "2019 - 2024",
+        "Java 11 2019-2024",
+        "01/2019 a 12/2024",
+        "CI/CD",
+        "Node.js, Vue.js, ASP.NET, Socket.IO e .NET",
+        "ASP.NET/C#",
+        "Socket.IO/WebSocket",
+        "Atendi 1500 pedidos e R$ 2.000.000,00",
+        "IPv4 192.0.2.1",
+    ],
+)
+def test_other_text_is_kept(text: str) -> None:
+    assert redact_contacts(text) == text
+
+
+@pytest.mark.parametrize(
+    "chunk",
+    ["a", "a.", "a-", "a@", "@a.", "a.a@", "www.", "http://", "a.com/", "1", "1 ", "(11) ", "+55 "]
+    + ["000.", "11 9", " \t-"],
+)
+def test_long_adversarial_text_is_fast(chunk: str) -> None:
+    text = (chunk * 20_000)[:20_000]
+
+    started = perf_counter()
+    redact_contacts(text)
+
+    # Linear patterns take milliseconds; catastrophic backtracking takes far longer than this.
+    assert perf_counter() - started < 1
