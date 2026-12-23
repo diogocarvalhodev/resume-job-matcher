@@ -1,0 +1,79 @@
+import pytest
+
+from app.domain.matching import MatchResult, extract_terms, match, normalize
+from app.domain.vocabulary import VOCABULARY, VOCABULARY_VERSION
+
+
+def test_vocabulary_is_versioned_and_has_expected_size() -> None:
+    assert VOCABULARY_VERSION
+    assert 60 <= len(VOCABULARY) <= 120
+
+
+def test_every_form_is_normalized_and_points_to_one_term() -> None:
+    forms = [form for term_forms in VOCABULARY.values() for form in term_forms]
+
+    assert all(form == normalize(form) for form in forms)
+    assert len(forms) == len(set(forms))
+
+
+@pytest.mark.parametrize(("term", "forms"), VOCABULARY.items())
+def test_every_form_is_recognized(term: str, forms: tuple[str, ...]) -> None:
+    for form in forms:
+        assert term in extract_terms(f"Experiência com {form.upper()}, entre outros.")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("JavaScript", ("JavaScript",)),
+        ("Java e JavaScript", ("Java", "JavaScript")),
+        ("C++, C# e .NET", ("C++", "C#", ".NET")),
+        ("C++17", ("C++",)),
+        ("ASP.NET", (".NET",)),
+        ("Node.js.", ("Node.js",)),
+        ("PostgreSQL e NoSQL", ("PostgreSQL", "NoSQL")),
+        ("MICROSSERVIÇOS e testes\n  unitários", ("Microservices", "Unit Testing")),
+        ("k8s, postgres", ("PostgreSQL", "Kubernetes")),
+    ],
+)
+def test_boundaries_case_and_accents(text: str, expected: tuple[str, ...]) -> None:
+    assert extract_terms(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["go to market", "R$ 10", "nota C", "the rest", "you excel", "javas", "example.net"],
+)
+def test_ambiguous_or_partial_words_are_ignored(text: str) -> None:
+    assert extract_terms(text) == ()
+
+
+def test_order_is_stable_and_without_repetition() -> None:
+    assert extract_terms("Docker, python, DOCKER, Python") == ("Python", "Docker")
+    assert extract_terms("Python e Docker") == ("Python", "Docker")
+
+
+def test_match_splits_job_terms() -> None:
+    result = match("Python e Linux", "Python, Docker e Redis")
+
+    assert result == MatchResult(33, ("Python",), ("Redis", "Docker"))
+
+
+def test_score_rounds_halves_up() -> None:
+    job = "Python Java PHP Ruby Kotlin Scala Docker Linux"
+
+    assert match("Python", job).score == 13
+
+
+def test_score_bounds() -> None:
+    assert match("", "Python").score == 0
+    assert match("Python", "Python").score == 100
+
+
+def test_score_is_null_without_recognized_job_terms() -> None:
+    assert match("Python", "Vaga para pessoa comunicativa") == MatchResult(None, (), ())
+
+
+def test_long_adversarial_text_is_fast() -> None:
+    for chunk in ("a", "c+", ".net", "api ", "́", "ﷺ"):
+        extract_terms((chunk * 20_000)[:20_000])
