@@ -8,11 +8,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validat
 def _require_text(value: str) -> str:
     if not value.strip():
         raise ValueError("text is blank")
+    if "\x00" in value or any("\ud800" <= character <= "\udfff" for character in value):
+        raise ValueError("text contains unsupported Unicode characters")
     return value
 
 
 class Suggestion(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     term: str | None
     action: str = Field(max_length=300)
@@ -33,7 +35,7 @@ class Suggestion(BaseModel):
 
 
 class LLMOutput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     summary: str = Field(max_length=600)
     suggestions: list[Suggestion] = Field(min_length=1, max_length=5)

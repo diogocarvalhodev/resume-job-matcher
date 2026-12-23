@@ -1,4 +1,6 @@
 import json
+import logging
+import traceback
 from typing import Any
 
 import pytest
@@ -71,3 +73,38 @@ def test_broken_json_is_refused(raw: str) -> None:
 def test_term_without_context_is_refused() -> None:
     with pytest.raises(ValidationError):
         LLMOutput.model_validate(payload())
+
+
+@pytest.mark.parametrize("field", ["summary", "action"])
+@pytest.mark.parametrize("invalid", ["\x00", "\ud800", "\udfff"])
+@pytest.mark.parametrize("as_json", [True, False])
+def test_unstorable_text_is_refused_without_exposing_input(field, invalid, as_json, caplog):
+    marker = "MARKED_SYNTHETIC_TEXT"
+    value = marker + invalid
+    changes = (
+        {"summary": value}
+        if field == "summary"
+        else {"suggestions": [{"term": "Python", "action": value}]}
+    )
+    data = payload(**changes)
+
+    with pytest.raises(ValidationError) as caught:
+        try:
+            if as_json:
+                parse(data)
+            else:
+                LLMOutput.model_validate(data, context={"job_terms": ("Python",)})
+        except ValidationError:
+            logging.getLogger(__name__).exception("invalid output")
+            raise
+
+    assert marker not in str(caught.value)
+    assert marker not in "".join(traceback.format_exception(caught.value))
+    assert marker not in caplog.text
+
+
+def test_valid_unicode_characters_are_preserved() -> None:
+    text = "Résumé 🚀\nPython"
+    output = parse(payload(summary=text, suggestions=[{"term": "Python", "action": text}]))
+    assert output.summary == text
+    assert output.suggestions[0].action == text
