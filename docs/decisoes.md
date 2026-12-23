@@ -12,3 +12,22 @@
 O tooling foi adaptado do projeto próprio `network-asset-monitor`: script de checagem, Makefile, Dockerfile, .dockerignore, Compose (API e banco), CI, .gitignore, .python-version, LICENSE, configuração do Alembic e das ferramentas, rota de saúde e respectivo teste.
 
 A estrutura de módulos, a metadata vazia do SQLAlchemy, a documentação e o exemplo de configuração foram escritos para este projeto. A configuração do banco usa o mesmo padrão de leitura de variável de ambiente da infraestrutura reaproveitada.
+
+## 3. O que fica fora da LLM e por quê
+
+A nota, os termos presentes, os termos ausentes e a remoção de contatos são código comum.
+
+- **Mesma entrada, mesma resposta.** A LLM pode responder diferente a cada chamada; uma nota não pode.
+- **Dá para explicar.** A nota é a parte dos termos da vaga que aparece no currículo, de 0 a 100, com metades arredondadas para cima. Cada ponto se justifica por um termo da lista.
+- **Dá para testar** sem rede, sem chave e sem custo.
+- **Um texto malicioso não muda a nota**, porque a LLM não participa do cálculo.
+- **Contato se remove antes do envio.** Pedir à LLM que ignore o dado já seria enviar o dado.
+
+A LLM fica com o que é redação: o resumo e as sugestões. A saída dela é tratada como não confiável e só é aceita se passar no contrato (campos fixos, tamanhos máximos e termos que existam na vaga).
+
+Limites conhecidos:
+
+- Só conta o termo que está no vocabulário versionado. Palavras que também são comuns, como "Go", "R" e "C", ficam de fora ou só entram por forma inequívoca ("Golang"): melhor perder um termo do que inventar.
+- O código reconhece a palavra, não o sentido: "nunca usei Docker" conta como Docker.
+- A remoção de contatos é melhor esforço: nomes e endereços passam. Um número de telefone fixo sem DDD também passa, para não apagar períodos como "2019-2024".
+
