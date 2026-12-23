@@ -29,5 +29,18 @@ Limites conhecidos:
 
 - Só conta o termo que está no vocabulário versionado. Palavras que também são comuns, como "Go", "R" e "C", ficam de fora ou só entram por forma inequívoca ("Golang"): melhor perder um termo do que inventar.
 - O código reconhece a palavra, não o sentido: "nunca usei Docker" conta como Docker.
-- A remoção de contatos é melhor esforço: nomes e endereços passam. Um número de telefone fixo sem DDD também passa, para não apagar períodos como "2019-2024".
+- Nomes que também são palavras, como React, Rust, Celery, Pandas, Oracle e Vue, contam sempre: o texto esperado é técnico e é assim que as vagas escrevem. Por isso "React to feedback" conta como React. `R` e `C` continuam fora.
+- Versão grudada no nome só vale para alguns termos ("C++17", "C#12", ".NET8", "Java17", "NodeJS20").
+
+## 4. Remoção de contatos é melhor esforço
+
+E-mail, URL, CPF e telefone brasileiro viram marcadores. Na dúvida entre apagar um contato e preservar um texto técnico, cada regra abaixo escolhe um lado, e sobra o seguinte:
+
+- Nomes de pessoas e endereços físicos passam.
+- Telefone fixo sem DDD passa, e um número que pareça período de anos sem "+55" nem parênteses também (por exemplo "9 2019-2024").
+- Onze dígitos seguidos podem ser CPF ou celular. O valor inteiro é removido; o marcador é `[PHONE]` se tiver formato de celular e `[CPF]` nos demais casos.
+- Endereço sem `http` ou `www` só é reconhecido com terminações comuns. `.com`, `.br`, `.org`, `.io` e `.dev` saem mesmo sozinhos; `.net`, `.me` e `.app` só com porta, caminho, consulta ou fragmento. Outras terminações passam.
+- Nomes técnicos como Socket.IO e ASP.NET são preservados por uma lista curta; um nome fora dela que termine em `.io` ou `.dev` é apagado.
+- Uma URL termina em espaço, vírgula, ponto e vírgula ou barra vertical, para não levar junto as palavras vizinhas. Se o próprio endereço tiver um desses sinais, o resto fica.
+- O que estiver grudado antes de um e-mail por símbolo válido em endereço (como `|` ou `/`) é removido junto.
 
