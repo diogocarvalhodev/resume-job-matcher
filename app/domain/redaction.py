@@ -28,7 +28,7 @@ _PRODUCT_NAMES = frozenset(
 _TRAILING_PUNCTUATION = ".:!?'}"
 
 _FORMATTED_CPF = re.compile(
-    r"(?<!\d)(?:\d{3}\.\d{3}\.\d{3}[-. ]?\d{2}|\d{3} ?\d{3} ?\d{3}-\d{2})(?!\d)"
+    r"(?<!\d)(?:\d{3}\.\d{3}\.\d{3}[-. ]?\d{2}|\d{3} ?\d{3} ?\d{3}[- ]\d{2})(?!\d)"
 )
 _BARE_CPF = re.compile(r"(?<!\d)\d{11}(?!\d)")
 
@@ -38,9 +38,9 @@ _PHONE = re.compile(
     rf"(?<![\w+])(?:\+?55{_SEP})?"
     rf"(?:(?:\({_AREA}\)|{_AREA}){_SEP}(?:9{_SEP}\d{{4}}|[2-5]\d{{3}}){_SEP}\d{{4}}"
     # Without area code only mobiles count: eight digits alone look like "2019-2024".
-    r"|9\d{4}[-. ]?\d{4})(?!\d)"
+    r"|9[-. ]?\d{4}[-. ]?\d{4})(?!\d)"
 )
-_YEAR_RANGE = re.compile(r"(?:19|20)\d\d[ \t]{0,2}[.\-–]?[ \t]{0,2}(?:19|20)\d\d$")
+_YEAR_RANGE = re.compile(r"(?<!\d)(?:19|20)\d\d[ \t]{0,2}[.\-–]?[ \t]{0,2}(?:19|20)\d\d$")
 
 
 def _split_punctuation(found: str) -> tuple[str, str]:
@@ -78,7 +78,9 @@ def _redact_bare_urls(text: str) -> str:
 
 def _replace_phone(found: re.Match[str]) -> str:
     # "11 2019-2024" is a number followed by a period of years, not a landline.
-    if not found[0].startswith(("+", "(")) and _YEAR_RANGE.search(found[0]):
+    # "+55" or an area code in brackets leaves no doubt.
+    unambiguous = found[0].startswith("+") or "(" in found[0]
+    if not unambiguous and _YEAR_RANGE.search(found[0]):
         return found[0]
     return "[PHONE]"
 
