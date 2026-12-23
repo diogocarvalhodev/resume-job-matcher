@@ -10,7 +10,8 @@ from app.domain.vocabulary import VERSION_SUFFIXES, VOCABULARY
 
 def normalize(text: str) -> str:
     """Lower case, no accents, single spaces."""
-    decomposed = unicodedata.normalize("NFKD", text)
+    # NFD, not NFKD: compatibility characters such as U+FDFA would expand up to 18 times.
+    decomposed = unicodedata.normalize("NFD", text)
     plain = "".join(char for char in decomposed if not unicodedata.combining(char))
     return " ".join(plain.casefold().split())
 

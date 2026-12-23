@@ -1,3 +1,5 @@
+from time import perf_counter
+
 import pytest
 
 from app.domain.matching import MatchResult, extract_terms, match, normalize
@@ -74,9 +76,15 @@ def test_score_is_null_without_recognized_job_terms() -> None:
     assert match("Python", "Vaga para pessoa comunicativa") == MatchResult(None, (), ())
 
 
-def test_long_adversarial_text_is_fast() -> None:
-    for chunk in ("a", "c+", ".net", "api ", "́", "ﷺ"):
-        extract_terms((chunk * 20_000)[:20_000])
+@pytest.mark.parametrize("chunk", ["a", "c+", ".net", "api ", "\u0301", "\u00e9", "\ufdfa"])
+def test_long_adversarial_text_is_fast(chunk: str) -> None:
+    text = (chunk * 20_000)[:20_000]
+
+    started = perf_counter()
+    extract_terms(text)
+
+    # Takes about a tenth of a second; the margin absorbs slow machines.
+    assert perf_counter() - started < 1
 
 
 @pytest.mark.parametrize(
@@ -98,3 +106,23 @@ def test_versions_glued_to_the_name(text: str, expected: tuple[str, ...]) -> Non
 @pytest.mark.parametrize("text", ["C#sharp", "C#developer", "C++++", "C++abc", "C++123", "C##"])
 def test_symbol_names_respect_the_right_boundary(text: str) -> None:
     assert extract_terms(text) == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Postgres", ("PostgreSQL",)),
+        ("k8s", ("Kubernetes",)),
+        ("Golang", ("Go",)),
+        ("csharp", ("C#",)),
+        ("dotnet", (".NET",)),
+        ("DRF", ("Django REST Framework",)),
+        ("RESTful", ("REST",)),
+        ("AWS Lambda", ("AWS", "AWS Lambda")),
+        ("GitHub Actions", ("GitHub", "GitHub Actions")),
+        ("React to feedback", ("React",)),
+        ("Rust, Celery, pandas, Oracle e Vue", ("Rust", "Vue.js", "Celery", "Pandas", "Oracle")),
+    ],
+)
+def test_critical_aliases_give_exactly_these_terms(text: str, expected: tuple[str, ...]) -> None:
+    assert extract_terms(text) == expected
