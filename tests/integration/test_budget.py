@@ -256,3 +256,24 @@ def test_reservation_day_is_utc_even_in_non_utc_database_session(clean_database,
         assert budget_rows(engine)[0].day == row["day"]
     finally:
         engine.dispose()
+
+
+def test_reservation_uses_database_clock(clean_database):
+    engine = clean_database
+
+    def substitute_database_clock(conn, cursor, statement, parameters, context, executemany):
+        return statement.replace(
+            "statement_timestamp()", "TIMESTAMPTZ '2000-01-02 00:00:01+00'"
+        ), parameters
+
+    event.listen(engine, "before_cursor_execute", substitute_database_clock, retval=True)
+    try:
+        assert make_reservation(engine)
+    finally:
+        event.remove(engine, "before_cursor_execute", substitute_database_clock)
+
+    expected = datetime(2000, 1, 2, 0, 0, 1, tzinfo=UTC)
+    row = usage_rows(engine)[0]
+    assert row["at"] == expected
+    assert row["day"] == expected.date()
+    assert budget_rows(engine)[0].day == expected.date()
