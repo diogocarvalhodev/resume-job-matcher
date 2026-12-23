@@ -30,6 +30,20 @@ from app.domain.redaction import redact_contacts
         ("linkedin.com/in/pessoa-exemplo", "[URL]"),
         ("github.com/exemplo, pessoa.dev/cv", "[URL], [URL]"),
         ("example.com.br", "[URL]"),
+        ("example.net/cv", "[URL]"),
+        ("example.net:8080", "[URL]"),
+        ("example.net?user=pessoa", "[URL]"),
+        ("example.dev e example.io.", "[URL] e [URL]."),
+        ("example.com:443/pessoa", "[URL]"),
+        ("github.com?user=pessoa", "[URL]"),
+        ("example.com#perfil", "[URL]"),
+        ("Node.js/github.com/perfil", "Node.js/[URL]"),
+        ("Socket.IO/github.com/perfil", "Socket.IO/[URL]"),
+        ("(https://example.com),Python 3.12", "([URL]),Python 3.12"),
+        ("www.example.com,Node.js", "[URL],Node.js"),
+        ("example.com/cv,CI/CD", "[URL],CI/CD"),
+        ("https://example.com/cv;Java|www.example.com|SQL", "[URL];Java|[URL]|SQL"),
+        ("[https://example.com/a_(b)?x[]=1#c]", "[[URL]]"),
     ],
 )
 def test_contacts_become_markers(text: str, expected: str) -> None:
@@ -48,6 +62,9 @@ def test_contacts_become_markers(text: str, expected: str) -> None:
         "Node.js, Vue.js, ASP.NET, Socket.IO e .NET",
         "ASP.NET/C#",
         "Socket.IO/WebSocket",
+        "Draw.io, Fly.io, java.io e System.IO",
+        "VB.NET e ADO.NET",
+        "Já usou algo.net?",
         "Atendi 1500 pedidos e R$ 2.000.000,00",
         "IPv4 192.0.2.1",
     ],
@@ -75,7 +92,7 @@ def test_other_text_is_kept(text: str) -> None:
         "(11) ",
         "+55 ",
     ]
-    + ["000.", "11 9", " \t-"],
+    + ["000.", "11 9", " \t-", "a.com/", "a.xx/", "a.net:1", "www.(", "https://(a)"],
 )
 def test_long_adversarial_text_is_fast(chunk: str) -> None:
     text = (chunk * 20_000)[:20_000]

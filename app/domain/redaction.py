@@ -10,14 +10,22 @@ import re
 _LOCAL = r"[\w.!#$%&'’*+/=?^`{|}~-]"
 _EMAIL = re.compile(rf"(?<!{_LOCAL}){_LOCAL}++@[\w-]++(?:\.[\w-]++)++")
 
-_EXPLICIT_URL = re.compile(r"(?<!\w)(?:https?://|www\.)[^\s<>\"]++", re.IGNORECASE)
-_BARE_URL = re.compile(r"(?<![\w.-])[\w-]++(?:\.[\w-]++)++(?:/[^\s<>\"]*+)?")
-# Without a scheme, these endings are treated as a site only when a path follows...
-_TLDS_WITH_PATH = frozenset({"com", "br", "org", "io", "dev", "me", "app"})
-# ...and these even alone. "io" and "net" stay out because of "Socket.IO" and "ASP.NET".
-_TLDS_ALONE = frozenset({"com", "br", "org"})
-_PRODUCT_NAMES = frozenset({"socket.io"})
-_TRAILING_PUNCTUATION = ".,;:!?)]}'"
+# A URL ends at a space, comma, semicolon, pipe or unpaired bracket, so that the words next
+# to it survive. Paired brackets belong to it.
+_URL_REST = r"""(?:[^\s<>"(),;|\[\]]++|\([^\s<>"(),;|]*+\)|\[[^\s<>"(),;|\[\]]*+\])*+"""
+_EXPLICIT_URL = re.compile(rf"(?<!\w)(?:https?://|www\.){_URL_REST}", re.IGNORECASE)
+_HOST = re.compile(r"(?<![\w.-])[\w-]++(?:\.[\w-]++)++")
+# What may follow a host: port, path, query or fragment. A final "?" is just punctuation.
+_TAIL_START = re.compile(r":\d|/|[?#](?=[\w%&=!/-])")
+_TAIL = re.compile(rf"(?::\d{{1,5}})?{_URL_REST}")
+# Without a scheme, these endings are a site when a port, path, query or fragment follows...
+_TLDS_WITH_TAIL = frozenset({"com", "br", "org", "io", "dev", "net", "me", "app"})
+# ...and these even alone. "net" stays out because of names ending in ".NET".
+_TLDS_ALONE = frozenset({"com", "br", "org", "io", "dev"})
+_PRODUCT_NAMES = frozenset(
+    {"socket.io", "draw.io", "fly.io", "java.io", "system.io", "asp.net", "ado.net", "vb.net"}
+)
+_TRAILING_PUNCTUATION = ".:!?'}"
 
 _FORMATTED_CPF = re.compile(
     r"(?<!\d)(?:\d{3}\.\d{3}\.\d{3}[-. ]?\d{2}|\d{3} ?\d{3} ?\d{3}-\d{2})(?!\d)"
@@ -44,13 +52,28 @@ def _replace_explicit_url(found: re.Match[str]) -> str:
     return "[URL]" + _split_punctuation(found[0])[1]
 
 
-def _replace_bare_url(found: re.Match[str]) -> str:
-    url, punctuation = _split_punctuation(found[0])
-    host, slash, _ = url.partition("/")
-    tlds = _TLDS_WITH_PATH if slash else _TLDS_ALONE
-    if host.lower() in _PRODUCT_NAMES or host.rsplit(".", 1)[-1].lower() not in tlds:
-        return found[0]
-    return "[URL]" + punctuation
+def _redact_bare_urls(text: str) -> str:
+    # Not a plain sub(): a rejected host must not consume its path, which may hold a real URL,
+    # as in "Node.js/github.com/someone".
+    pieces: list[str] = []
+    copied = 0
+    for host in _HOST.finditer(text):
+        if host.start() < copied:
+            continue
+        name = host[0].lower()
+        has_tail = _TAIL_START.match(text, host.end()) is not None
+        tlds = _TLDS_WITH_TAIL if has_tail else _TLDS_ALONE
+        if name in _PRODUCT_NAMES or name.rsplit(".", 1)[-1] not in tlds:
+            continue
+        end = host.end()
+        if has_tail:
+            tail = _TAIL.match(text, end)
+            assert tail is not None  # every part of the pattern is optional
+            end += len(_split_punctuation(tail[0])[0])
+        pieces += (text[copied : host.start()], "[URL]")
+        copied = end
+    pieces.append(text[copied:])
+    return "".join(pieces)
 
 
 def _replace_phone(found: re.Match[str]) -> str:
@@ -64,7 +87,7 @@ def redact_contacts(text: str) -> str:
     """Replace e-mail, URL, CPF and Brazilian phone numbers with markers."""
     text = _EMAIL.sub("[EMAIL]", text)
     text = _EXPLICIT_URL.sub(_replace_explicit_url, text)
-    text = _BARE_URL.sub(_replace_bare_url, text)
+    text = _redact_bare_urls(text)
     text = _FORMATTED_CPF.sub("[CPF]", text)
     text = _PHONE.sub(_replace_phone, text)
     return _BARE_CPF.sub("[CPF]", text)
