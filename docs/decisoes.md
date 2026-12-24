@@ -79,13 +79,15 @@ Uma análise faz no máximo duas chamadas, cada uma com a própria reserva. A se
 | Demais 4xx | não | `llm_unavailable` | devolvido |
 | Recusa | não | `llm_refused` | custo real |
 | Saída cortada | não | `llm_invalid_output` | custo real |
-| Prazo esgotado | não | `llm_timeout` | reserva mantida |
+| Prazo esgotado | não | `llm_timeout` | conforme o que se sabe da chamada |
 | Exceção não prevista do provedor | não | `llm_unavailable` | reserva mantida |
 
 - **Resposta sem uso de tokens** também mantém a reserva, mesmo que o texto seja válido.
-- **O prazo de 60 s é um só** para reservas, chamadas, acerto entre elas e espera. Ao estourar, a chamada é interrompida. `Retry-After` só é respeitado se couber no tempo restante; se não couber, a análise falha na hora. A leitura do cache, antes, e o último acerto e a gravação do cache, depois, ficam fora desse prazo.
-- **O banco é síncrono e roda em thread**, para não travar o loop. Uma thread não pode ser interrompida: se o prazo vencer durante a reserva, ela ainda pode ser gravada sem que haja chamada. O erro é para o lado seguro, porque a reserva continua contando.
-- **Cancelamento** interrompe a chamada e deixa a tentativa como reservada.
+- **O prazo de 60 s é um só** para reservas, chamadas, acerto entre elas e espera. Ao estourar, a chamada é interrompida. Quem decide é o relógio, conferido no início da chamada e depois da validação: vencido o prazo, nenhuma chamada começa e nenhuma resposta é aceita. `Retry-After` só é respeitado se couber no tempo restante; se não couber, a análise falha na hora. A leitura do cache, antes, e o último acerto e a gravação do cache, depois, ficam fora desse prazo.
+- **O banco é síncrono e roda em thread**, para não travar o loop. Uma thread não pode ser interrompida: se o prazo vencer durante a reserva, ela ainda pode ser gravada sem que haja chamada. O erro é para o lado seguro, porque a reserva continua contando. Já a espera pelo acerto entre as tentativas termina no prazo, e a thread conclui o acerto sozinha.
+- **O prazo muda o erro, não a cobrança.** Se a chamada interrompida ainda entregar o uso de tokens, o acerto é pelo custo real; se entregar um 429 ou outro 4xx, a reserva é devolvida. Sem essa informação, a reserva é mantida.
+- **O provedor roda em uma tarefa própria.** Se ele falhar enquanto é cancelado, a exceção fica nessa tarefa. Quem cancelou a análise recebe um cancelamento novo, sem a exceção nem o traceback do provedor, que podem citar o currículo.
+- **Cancelamento externo** interrompe a chamada e sempre encerra a análise, mesmo que o provedor o ignore e responda. O que se sabe do custo é acertado; sem isso, a tentativa fica como reservada. A aplicação espera o provedor parar: a interface exige que ele obedeça ao cancelamento.
 - **Falha do banco:** na reserva, impede a chamada (`budget_database_error`); no acerto ou no cache, registra um código e a análise segue.
 - **Sem resultado parcial.** Se a LLM falhar, a análise falha, embora a nota já esteja calculada.
 - **Erros têm código fixo** e não encadeiam a exceção original. O erro de validação mostra nomes de campos inventados pela LLM, e uma mensagem do provedor pode citar o currículo.
