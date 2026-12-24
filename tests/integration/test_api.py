@@ -9,7 +9,8 @@ import subprocess
 import sys
 import threading
 from datetime import UTC, datetime, time, timedelta
-from uuid import uuid4
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -19,6 +20,7 @@ from sqlalchemy import event, select, text, update
 from app import service as service_module
 from app.api.main import app
 from app.api.middleware import MAX_BODY_BYTES
+from app.api.schemas import AnalysisInput
 from app.db.budget import reserve, settle, usage_summary
 from app.db.models import AnalysisCache, LLMBudgetDay, LLMUsage
 from app.llm.fake import FakeProvider, FakeStep
@@ -113,6 +115,24 @@ def test_analysis_cache_and_delete(client, api_environment):
     assert not database_rows(api_environment, AnalysisCache)
     assert client.post("/analyses", json=INPUT, headers=HEADERS).json()["cached"] is False
     assert len(database_rows(api_environment, LLMUsage)) == 2
+
+
+def test_readme_demo_matches_api(client):
+    root = Path(__file__).resolve().parents[2]
+    request = (root / "demo/request.json").read_text(encoding="utf-8")
+    AnalysisInput.model_validate_json(request)
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    example = json.loads(readme.split("```json\n", 1)[1].split("\n```", 1)[0])
+    response = client.post(
+        "/analyses",
+        content=request.encode("utf-8"),
+        headers={**HEADERS, "Content-Type": "application/json"},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert UUID(result.pop("id")).version == UUID(example.pop("id")).version == 4
+    assert result == example
+    assert result["matched_terms"] and result["missing_terms"]
 
 
 @pytest.mark.parametrize("field,limit", [("resume_text", 20_000), ("job_text", 10_000)])
