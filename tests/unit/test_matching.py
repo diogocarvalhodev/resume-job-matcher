@@ -1,3 +1,4 @@
+import unicodedata
 from time import perf_counter
 
 import pytest
@@ -85,6 +86,24 @@ def test_long_adversarial_text_is_fast(chunk: str) -> None:
 
     # Takes about a tenth of a second; the margin absorbs slow machines.
     assert perf_counter() - started < 1
+
+
+def test_out_of_order_combining_marks_have_bounded_normalization_work(monkeypatch) -> None:
+    text = "\u00c1" + "\u0301" * 10_000 + "\u0316" * 9_999
+    real_normalize = unicodedata.normalize
+    lengths = []
+
+    def measure(form: str, value: str) -> str:
+        lengths.append(len(value))
+        return real_normalize(form, value)
+
+    monkeypatch.setattr(unicodedata, "normalize", measure)
+
+    assert len(text) == 20_000
+    assert normalize(text) == "a"
+    # No call can sort a long sequence of combining marks while holding the GIL.
+    assert max(lengths) == 1
+    assert sum(lengths) == len(text)
 
 
 @pytest.mark.parametrize(
