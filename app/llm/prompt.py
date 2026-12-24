@@ -2,11 +2,12 @@
 
 import json
 from collections.abc import Sequence
+from typing import Any
 
 from app.domain.contract import LLMOutput
 from app.llm.provider import LLMRequest
 
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"
 MAX_OUTPUT_TOKENS = 8000
 
 SYSTEM_PROMPT = """\
@@ -20,7 +21,15 @@ Reply in Brazilian Portuguese with a JSON object:
 from "job_terms", or null) and "action" (up to 300 characters).
 Do not invent experience and do not give a score."""
 
-OUTPUT_SCHEMA_JSON = json.dumps(LLMOutput.model_json_schema(), separators=(",", ":"))
+
+def _output_schema() -> dict[str, Any]:
+    schema = LLMOutput.model_json_schema()
+    # The Anthropic API answers 400 to maxItems. The local contract still enforces it.
+    del schema["properties"]["suggestions"]["maxItems"]
+    return schema
+
+
+OUTPUT_SCHEMA_JSON = json.dumps(_output_schema(), separators=(",", ":"))
 
 
 def build_request(
