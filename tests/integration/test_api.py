@@ -150,6 +150,47 @@ def test_extra_field_and_bad_json(client, api_environment):
     assert not database_rows(api_environment, LLMUsage)
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'{"resume_text":"\xff", "job_text":"' + MARKER.encode() + b'"}',
+        b"[" * 10_000 + json.dumps(MARKER).encode() + b"]" * 10_000,
+        b'{"resume_text":"' + MARKER.encode() + b'", "job_text":' + b"9" * 6_000 + b"}",
+    ],
+    ids=["invalid-utf8", "nested-json", "oversized-integer"],
+)
+def test_unreadable_body_is_invalid_request(client, api_environment, content):
+    response = client.post(
+        "/analyses", content=content, headers={**HEADERS, "Content-Type": "application/json"}
+    )
+    assert response.status_code == 422
+    assert response.json() == {"detail": "invalid_request"}
+    assert not database_rows(api_environment, LLMUsage)
+
+
+def test_not_found_has_fixed_code(client):
+    response = client.get(f"/analyses/{MARKER}", headers=HEADERS)
+    assert response.status_code == 404
+    assert response.json() == {"detail": "not_found"}
+
+
+def test_method_not_allowed_has_fixed_code_and_allow_header(client):
+    response = client.get("/analyses", headers=HEADERS)
+    assert response.status_code == 405
+    assert response.json() == {"detail": "method_not_allowed"}
+    assert response.headers["Allow"] == "POST"
+
+
+def test_trailing_slash_does_not_redirect(client, api_environment):
+    response = client.post(
+        f"/analyses/?tag={MARKER}", json=INPUT, headers=HEADERS, follow_redirects=False
+    )
+    assert response.status_code == 404
+    assert response.json() == {"detail": "not_found"}
+    assert "Location" not in response.headers
+    assert not database_rows(api_environment, LLMUsage)
+
+
 def raw_request(chunks, *, key=KEY, length=None):
     """Drive ASGI receive directly, including headers an HTTP parser would normalize."""
     messages = []
@@ -475,24 +516,25 @@ def test_uvicorn_does_not_log_input_or_cached_rows(api_environment):
 @pytest.mark.parametrize("name", ["redact_contacts", "match"])
 def test_text_processing_does_not_block_loop(api_environment, monkeypatch, name):
     real = getattr(service_module, name)
-    started = threading.Event()
-    released = threading.Event()
-
-    def waits_for_loop(*args):
-        started.set()
-        assert released.wait(5)
-        return real(*args)
-
-    monkeypatch.setattr(service_module, name, waits_for_loop)
+    resume, job = "x" * 20_000, "y" * 10_000
+    calls = []
 
     async def scenario():
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.get_ident()
+
+        def waits_for_loop(*args):
+            assert threading.get_ident() != loop_thread
+            # Every call has its own handshake with the event loop.
+            released = threading.Event()
+            loop.call_soon_threadsafe(released.set)
+            assert released.wait(5)
+            calls.append(args)
+            return real(*args)
+
+        monkeypatch.setattr(service_module, name, waits_for_loop)
         async with app.router.lifespan_context(app):
-
-            async def release():
-                while not started.is_set():
-                    await asyncio.sleep(0)
-                released.set()
-
-            await asyncio.gather(app.state.service.analyze("x" * 20_000, "y" * 10_000), release())
+            await app.state.service.analyze(resume, job)
 
     run(scenario())
+    assert calls == ([(resume,), (job,)] if name == "redact_contacts" else [(resume, job)])

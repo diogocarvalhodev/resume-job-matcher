@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.exceptions import HTTPException
 
 from app.api.middleware import API_KEY_HEADER, RequestBoundary
 from app.api.schemas import AnalysisInput, Health
@@ -62,7 +63,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         engine.dispose()
 
 
-app = FastAPI(title="Resume Job Matcher", lifespan=lifespan, redoc_url=None)
+app = FastAPI(title="Resume Job Matcher", lifespan=lifespan, redoc_url=None, redirect_slashes=False)
 app.add_middleware(RequestBoundary)
 router = APIRouter(dependencies=[Depends(APIKeyHeader(name=API_KEY_HEADER))])
 
@@ -71,6 +72,15 @@ router = APIRouter(dependencies=[Depends(APIKeyHeader(name=API_KEY_HEADER))])
 def invalid_request(request: Request, error: RequestValidationError) -> JSONResponse:
     # The default error includes client-controlled field names and values.
     return JSONResponse({"detail": "invalid_request"}, status_code=422)
+
+
+@app.exception_handler(HTTPException)
+def http_error(request: Request, error: HTTPException) -> JSONResponse:
+    status = 422 if error.status_code == 400 else error.status_code
+    code = {422: "invalid_request", 404: "not_found", 405: "method_not_allowed"}.get(
+        status, "http_error"
+    )
+    return JSONResponse({"detail": code}, status_code=status, headers=error.headers)
 
 
 @app.exception_handler(AnalysisError)
