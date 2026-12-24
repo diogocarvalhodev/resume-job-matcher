@@ -20,6 +20,7 @@ class StopReason(StrEnum):
     MAX_TOKENS = "max_tokens"
     REFUSAL = "refusal"
     SCHEMA_ENFORCEMENT_FAILED = "schema_enforcement_failed"
+    OTHER = "other"  # never a success
 
 
 @dataclass(frozen=True)

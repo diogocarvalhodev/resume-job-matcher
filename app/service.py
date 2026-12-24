@@ -392,7 +392,7 @@ def _read_call(
     match response.stop_reason:
         case StopReason.REFUSAL:
             outcome = _Failure(LLMRefusedError())
-        case StopReason.MAX_TOKENS:
+        case StopReason.MAX_TOKENS | StopReason.OTHER:
             outcome = _Failure(LLMInvalidOutputError())
         case StopReason.SCHEMA_ENFORCEMENT_FAILED:
             outcome = _Failure(LLMInvalidOutputError(), retry=True)
