@@ -17,8 +17,9 @@ from app.api.schemas import AnalysisInput, Health
 from app.db.budget import UsageSummary, usage_summary
 from app.db.cache import clear_cache
 from app.llm.fake import FakeProvider
+from app.llm.provider import LLMProvider
 from app.service import AnalysisError, AnalysisResult, AnalysisService
-from app.settings import api_key, database_url, load_settings
+from app.settings import Settings, anthropic_api_key, api_key, database_url, load_settings
 
 logger = logging.getLogger(__name__)
 ERROR_STATUS = {
@@ -32,6 +33,21 @@ ERROR_STATUS = {
 
 
 @asynccontextmanager
+async def llm_provider(settings: Settings) -> AsyncIterator[LLMProvider]:
+    if settings.llm_provider == "fake":
+        yield FakeProvider()
+        return
+    # Imported only when used: importing the SDK already configures logging from ANTHROPIC_LOG.
+    from app.llm.anthropic_provider import AnthropicProvider
+
+    provider = AnthropicProvider(anthropic_api_key())
+    try:
+        yield provider
+    finally:
+        await provider.aclose()
+
+
+@asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Uvicorn configures logging before startup, so set these here. DEBUG on the engine
     # logs fetched rows even when hide_parameters is enabled.
@@ -41,26 +57,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     key = api_key()
     settings = load_settings()
-    if settings.llm_provider == "anthropic":
-        raise ValueError("LLM_PROVIDER=anthropic is not supported yet; use fake")
-
-    engine = create_engine(
-        database_url(),
-        hide_parameters=True,
-        pool_pre_ping=True,
-        pool_timeout=5,
-        connect_args={"connect_timeout": 5, "options": "-c statement_timeout=5000"},
-    )
-    try:
-        app.state.api_key = key.encode("ascii")
-        app.state.engine = engine
-        app.state.settings = settings
-        app.state.service = AnalysisService(
-            engine=engine, provider=FakeProvider(), settings=settings, cache_secret=key
+    async with llm_provider(settings) as provider:
+        engine = create_engine(
+            database_url(),
+            hide_parameters=True,
+            pool_pre_ping=True,
+            pool_timeout=5,
+            connect_args={"connect_timeout": 5, "options": "-c statement_timeout=5000"},
         )
-        yield
-    finally:
-        engine.dispose()
+        try:
+            app.state.api_key = key.encode("ascii")
+            app.state.engine = engine
+            app.state.settings = settings
+            app.state.service = AnalysisService(
+                engine=engine, provider=provider, settings=settings, cache_secret=key
+            )
+            yield
+        finally:
+            engine.dispose()
 
 
 app = FastAPI(title="Resume Job Matcher", lifespan=lifespan, redoc_url=None, redirect_slashes=False)

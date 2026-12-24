@@ -7,7 +7,13 @@ from app.settings import load_settings
 
 @pytest.fixture(autouse=True)
 def default_environment(monkeypatch):
-    for name in ("LLM_PROVIDER", "LLM_MODEL", "LLM_DAILY_BUDGET_USD", "CACHE_TTL_HOURS"):
+    for name in (
+        "LLM_PROVIDER",
+        "LLM_MODEL",
+        "LLM_DAILY_BUDGET_USD",
+        "CACHE_TTL_HOURS",
+        "ANTHROPIC_API_KEY",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -76,7 +82,10 @@ def test_api_refuses_missing_or_weak_key(monkeypatch, key):
 @pytest.mark.parametrize(
     "variables,message",
     [
-        ({"LLM_PROVIDER": "anthropic"}, "LLM_PROVIDER=anthropic is not supported yet"),
+        ({"LLM_PROVIDER": "anthropic"}, "requires ANTHROPIC_API_KEY"),
+        ({"LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": ""}, "requires ANTHROPIC_API_KEY"),
+        ({"LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "  "}, "requires ANTHROPIC_API_KEY"),
+        ({"LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "a\n"}, "requires ANTHROPIC_API_KEY"),
         ({"LLM_PROVIDER": "anthropic", "LLM_MODEL": "unknown"}, "no price"),
         ({"LLM_PROVIDER": "unknown"}, "no price"),
         ({"LLM_DAILY_BUDGET_USD": "-1"}, "daily budget"),

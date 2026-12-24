@@ -20,6 +20,17 @@ def api_key() -> str:
     return value
 
 
+def anthropic_api_key() -> str:
+    """Call only when LLM_PROVIDER=anthropic. Raises ValueError without echoing the key."""
+    value = os.environ.get("ANTHROPIC_API_KEY", "")
+    if not value or value != value.strip() or not (value.isascii() and value.isprintable()):
+        raise ValueError(
+            "LLM_PROVIDER=anthropic requires ANTHROPIC_API_KEY in printable ASCII characters, "
+            "without surrounding spaces"
+        )
+    return value
+
+
 def _daily_budget_microusd() -> int:
     try:
         amount = Decimal(os.environ.get("LLM_DAILY_BUDGET_USD", "1.00"))
