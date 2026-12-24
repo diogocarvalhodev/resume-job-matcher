@@ -7,7 +7,6 @@ import os
 
 import anthropic
 import httpx2
-from anthropic.types import Message, Usage
 
 from app.llm.provider import (
     LLMRequest,
@@ -57,7 +56,8 @@ class AnthropicProvider:
 
     async def complete(self, request: LLMRequest) -> LLMResponse:
         try:
-            message = await self._client.messages.create(
+            # Raw, because the SDK models coerce values, such as a token count sent as text.
+            raw = await self._client.messages.with_raw_response.create(
                 model=request.model,
                 system=request.system,
                 messages=[{"role": "user", "content": request.message}],
@@ -70,15 +70,15 @@ class AnthropicProvider:
                     },
                 },
             )
+            response = _read_message(await raw.json())
         except anthropic.APIStatusError as error:
             failure = _status_failure(error)
         except (anthropic.AnthropicError, ValueError, RecursionError):
             # The last two come from a body that is not readable JSON.
             failure = ProviderError(ProviderErrorKind.CONNECTION)
         else:
-            # For a body that is not a JSON object, the SDK returns it as it came.
-            if isinstance(message, Message):
-                return _read_message(message)
+            if response is not None:
+                return response
             failure = ProviderError(ProviderErrorKind.CONNECTION)
         # Raised outside the handlers: the SDK exception may quote the request.
         raise failure
@@ -106,31 +106,47 @@ def _seconds(value: str) -> float | None:
     return seconds if math.isfinite(seconds) else None
 
 
-def _read_message(message: Message) -> LLMResponse:
-    # The SDK does not validate responses, so any field may be missing or have another type.
-    content = getattr(message, "content", None)
-    text = ""
-    for block in content if isinstance(content, list) else []:
-        value = getattr(block, "text", None)
-        if getattr(block, "type", None) == "text" and isinstance(value, str):
-            text = value
+def _read_message(body: object) -> LLMResponse | None:
+    """Read the parsed JSON strictly. Return None when it is not a message."""
+    if not isinstance(body, dict) or body.get("type") != "message":
+        return None
+    content = body.get("content")
+    if not isinstance(content, list):
+        return None
+    texts = [
+        block.get("text")
+        for block in content
+        if isinstance(block, dict) and block.get("type") == "text"
+    ]
+    text = texts[-1] if texts else None
+    stop_reason = body.get("stop_reason")
     return LLMResponse(
-        text=text,
-        stop_reason=STOP_REASONS.get(str(getattr(message, "stop_reason", None)), StopReason.OTHER),
-        usage=_read_usage(getattr(message, "usage", None)),
+        # Never the text of an earlier block. The contract refuses an empty one.
+        text=text if isinstance(text, str) else "",
+        stop_reason=STOP_REASONS.get(stop_reason, StopReason.OTHER)
+        if isinstance(stop_reason, str)
+        else StopReason.OTHER,
+        usage=_read_usage(body.get("usage")),
     )
 
 
-def _read_usage(usage: Usage | None) -> TokenUsage | None:
-    """Return None unless every count is known: a partial one would settle too low a cost."""
-    fresh = _count(getattr(usage, "input_tokens", None))
-    output = _count(getattr(usage, "output_tokens", None))
-    # The API may omit the cache fields or send null.
-    created = _count(getattr(usage, "cache_creation_input_tokens", None) or 0)
-    read = _count(getattr(usage, "cache_read_input_tokens", None) or 0)
-    if fresh is None or output is None or created is None or read is None:
+def _read_usage(usage: object) -> TokenUsage | None:
+    """Return None unless the cost is certain, which keeps the whole reservation."""
+    if not isinstance(usage, dict):
         return None
-    return TokenUsage(input_tokens=fresh + created + read, output_tokens=output)
+    details = usage.get("cache_creation")
+    cache_counts = [
+        usage.get("cache_creation_input_tokens"),
+        usage.get("cache_read_input_tokens"),
+        *(details.values() if isinstance(details, dict) else [details]),
+    ]
+    # The request does not use the cache, which has other prices.
+    if any(count is not None and _count(count) != 0 for count in cache_counts):
+        return None
+    fresh, output = _count(usage.get("input_tokens")), _count(usage.get("output_tokens"))
+    if fresh is None or output is None:
+        return None
+    return TokenUsage(input_tokens=fresh, output_tokens=output)
 
 
 def _count(value: object) -> int | None:

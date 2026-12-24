@@ -9,7 +9,7 @@ from app.api import main
 from app.db.models import AnalysisCache, LLMBudgetDay, LLMUsage
 from app.llm import anthropic_provider
 from app.llm.pricing import actual_cost_microusd
-from tests.anthropic_api import KEY, FakeAPI, failure, message
+from tests.anthropic_api import KEY, VALID_TEXT, FakeAPI, failure, message
 from tests.virtual_clock import run
 
 HEADERS = {"X-API-Key": "local-synthetic-api-key"}
@@ -79,7 +79,13 @@ def test_success(clean_database, analyze):
 
 
 @pytest.mark.parametrize(
-    "invalid", [message("{broken"), message(content=[]), message(stop="schema_enforcement_failed")]
+    "invalid",
+    [
+        message("{broken"),
+        message(content=[]),
+        message(content=[{"type": "text", "text": VALID_TEXT}, {"type": "text", "text": None}]),
+        message(stop="schema_enforcement_failed"),
+    ],
 )
 def test_second_attempt(clean_database, analyze, invalid):
     response, rows = analyze(invalid, message())
@@ -123,7 +129,14 @@ def test_rate_limit_twice(clean_database, analyze):
 
 
 @pytest.mark.parametrize(
-    "error", [failure(529), httpx2.ReadTimeout("synthetic"), message(usage=None)]
+    "error",
+    [
+        failure(529),
+        httpx2.ReadTimeout("synthetic"),
+        message(usage=None),
+        message(usage={"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 200}),
+        message(usage={"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": "7"}),
+    ],
 )
 def test_unknown_cost_keeps_the_reservation(clean_database, analyze, error):
     _, rows = analyze(error, message())

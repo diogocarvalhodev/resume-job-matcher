@@ -1,6 +1,5 @@
 import asyncio
 import json
-import logging
 import subprocess
 import sys
 import traceback
@@ -121,7 +120,6 @@ def test_stop_reasons_keep_the_usage(stop, expected):
     ("content", "text"),
     [
         ([], ""),
-        (None, ""),
         ([{"type": "thinking", "thinking": "hidden", "signature": "x"}], ""),
         (
             [
@@ -132,6 +130,12 @@ def test_stop_reasons_keep_the_usage(stop, expected):
             ],
             "last",
         ),
+        *(
+            ([{"type": "text", "text": VALID_TEXT}, {"type": "text", "text": value}], "")
+            for value in (None, 7, {}, [])
+        ),
+        ([{"type": "text", "text": VALID_TEXT}, {"type": "text"}], ""),
+        (["text", None], ""),
     ],
 )
 def test_text_comes_from_the_last_text_block(content, text):
@@ -145,22 +149,37 @@ def test_text_comes_from_the_last_text_block(content, text):
         (
             {
                 "input_tokens": 10,
-                "cache_creation_input_tokens": 200,
-                "cache_read_input_tokens": 3000,
-                "output_tokens": 5,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": None,
+                "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0},
+                "output_tokens": 0,
             },
-            TokenUsage(3210, 5),
-        ),
-        (
-            {"input_tokens": 10, "cache_read_input_tokens": None, "output_tokens": 0},
             TokenUsage(10, 0),
         ),
+        ({"input_tokens": 10, "cache_creation": None, "output_tokens": 5}, TokenUsage(10, 5)),
+        *(
+            ({"input_tokens": 10, "output_tokens": 5, field: value}, None)
+            for field in ("cache_creation_input_tokens", "cache_read_input_tokens")
+            for value in (200, -1, False, True, "", "7", [], {}, 0.0, 1.0)
+        ),
+        *(
+            ({"input_tokens": 10, "output_tokens": 5, **total, "cache_creation": details}, None)
+            for total in ({}, {"cache_creation_input_tokens": None})
+            + ({"cache_creation_input_tokens": 0},)
+            for details in ({"ephemeral_5m_input_tokens": 200, "ephemeral_1h_input_tokens": 300},)
+            + ({"ephemeral_5m_input_tokens": False}, [], "")
+        ),
+        *(
+            ({"input_tokens": 10, "output_tokens": 5, field: value}, None)
+            for field in ("input_tokens", "output_tokens")
+            for value in (None, True, False, "10", 10.0)
+        ),
+        ([10, 5], None),
         (None, None),
         ({}, None),
         ({"input_tokens": 10}, None),
         ({"output_tokens": 5}, None),
         ({"input_tokens": -1, "output_tokens": 5}, None),
-        ({"input_tokens": 1, "output_tokens": 5, "cache_read_input_tokens": -1}, None),
     ],
 )
 def test_usage(usage, expected):
@@ -191,6 +210,11 @@ def test_usage(usage, expected):
         (httpx2.Response(200, content=b"\xff", headers={"content-type": "application/json"}),)
         + ("connection", None),
         (httpx2.Response(200, json=[MARKER]), "connection", None),
+        (httpx2.Response(200, json={"type": "error", "error": {"message": MARKER}}),)
+        + ("connection", None),
+        (message(type="error"), "connection", None),
+        (message(type=None), "connection", None),
+        *((message(content=value), "connection", None) for value in (None, {}, MARKER)),
     ],
 )
 def test_failures_make_one_request_and_carry_no_content(answer, kind, retry_after):
