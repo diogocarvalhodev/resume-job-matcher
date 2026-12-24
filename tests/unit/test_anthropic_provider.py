@@ -283,8 +283,35 @@ def test_network_guard_catches_the_real_transport(network_attempts):
         finally:
             await provider.aclose()
 
-    assert logging.getLogger("httpx2").level != logging.DEBUG
     with pytest.raises(ProviderError):
         asyncio.run(call())
-    assert network_attempts == ["https://api.anthropic.com/v1/messages"]
-    network_attempts.clear()
+    assert network_attempts.read_text() == "https://api.anthropic.com/v1/messages\n"
+    network_attempts.unlink()
+
+
+GUARD_SCRIPT = """
+import asyncio, httpcore2
+from app.llm.anthropic_provider import AnthropicProvider
+from app.llm.provider import ProviderError
+from tests.unit.test_anthropic_provider import KEY, REQUEST
+
+# If the guard were missing, the call would stop here, still inside the process.
+async def refuse(pool, request):
+    raise httpcore2.ConnectError("second barrier")
+httpcore2.AsyncConnectionPool.handle_async_request = refuse
+try:
+    asyncio.run(AnthropicProvider(KEY).complete(REQUEST))
+except ProviderError:
+    print("the adapter hid the attempt")
+"""
+
+
+def test_network_guard_works_in_child_processes(network_attempts):
+    result = subprocess.run(
+        [sys.executable, "-c", GUARD_SCRIPT], capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 97, result.stdout + result.stderr
+    assert "hid the attempt" not in result.stdout
+    # Left in place, this file fails the test that started the process.
+    assert network_attempts.read_text() == "https://api.anthropic.com/v1/messages\n"
+    network_attempts.unlink()

@@ -1,34 +1,37 @@
-import socket
+import os
+import tempfile
+from pathlib import Path
 
-import httpx2
 import pytest
 
+from tests.guard.network_guard import block
 
-def _is_anthropic(host):
-    name = host.decode() if isinstance(host, bytes) else str(host)
-    return name.rstrip(".").lower().endswith(("anthropic.com", "claude.com"))
+GUARD = Path(__file__).parent / "guard"
+
+
+@pytest.fixture(scope="session")
+def attempts_file():
+    with tempfile.TemporaryDirectory() as directory:
+        yield Path(directory) / "attempts"
 
 
 @pytest.fixture(autouse=True)
-def network_attempts(monkeypatch):
-    """Fail any test that reaches the real transport of the SDK or resolves an Anthropic host.
+def network_attempts(monkeypatch, attempts_file):
+    """Fail any test that reaches the network of Anthropic, here or in a Python child process.
 
     The adapter turns connection failures into fixed errors, so raising alone could go unnoticed.
     """
-    attempts = []
-    resolve = socket.getaddrinfo
 
-    async def refuse_request(transport, request):
-        attempts.append(str(request.url))
-        raise httpx2.ConnectError("network is blocked in tests", request=request)
+    def record(target):
+        with attempts_file.open("a") as file:
+            file.write(f"{target}\n")
 
-    def refuse_anthropic(host, *args, **kwargs):
-        if _is_anthropic(host):
-            attempts.append(str(host))
-            raise socket.gaierror("network is blocked in tests")
-        return resolve(host, *args, **kwargs)
-
-    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", refuse_request)
-    monkeypatch.setattr(socket, "getaddrinfo", refuse_anthropic)
-    yield attempts
-    assert attempts == [], "a test tried to reach the network"
+    block(monkeypatch.setattr, record)
+    monkeypatch.setenv("NETWORK_ATTEMPTS_FILE", str(attempts_file))
+    paths = [str(GUARD), *filter(None, [os.environ.get("PYTHONPATH")])]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(paths))
+    yield attempts_file
+    if attempts_file.exists():
+        attempts = attempts_file.read_text().splitlines()
+        attempts_file.unlink()
+        pytest.fail(f"a test tried to reach the network: {attempts}")
