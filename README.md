@@ -18,6 +18,15 @@ A resposta esperada é `{"status":"ok"}`. Para encerrar, execute `docker compose
 - Responde à consulta de saúde da API.
 - Inicializa o PostgreSQL e executa o Alembic ao subir o Compose.
 
+## Usar um modelo real
+
+O padrão é o provedor simulado, sem chave, rede ou custo. Para usar a Anthropic, defina `LLM_PROVIDER=anthropic` e `ANTHROPIC_API_KEY` no ambiente antes de subir o Compose. Sem a chave, a API não sobe.
+
+- **Definir `LLM_PROVIDER=anthropic` é o consentimento** para enviar os textos do currículo e da vaga à Anthropic. E-mail, telefone, CPF e URL são removidos antes, por melhor esforço; nomes e endereços passam.
+- O provedor retém os dados por 30 dias no modelo padrão, `claude-opus-5-6`. Use textos fictícios.
+- Cada análise gera cobrança. O teto diário (`LLM_DAILY_BUDGET_USD`) é da aplicação e não garante a fatura: configure também um limite no painel do provedor.
+- O adaptador foi testado somente com transporte falso, sem chamada real.
+
 ## Arquitetura
 
 ```mermaid
@@ -36,7 +45,7 @@ Com Python 3.12, uv, make e Docker instalados, execute `make check`. O comando r
 
 ## Limites conhecidos
 
-A análise de aderência e as integrações com modelos de linguagem serão implementadas nas próximas etapas. A rota de saúde confirma a resposta HTTP do processo.
+A integração com o modelo real ainda não foi exercitada contra a API do provedor. A rota de saúde confirma a resposta HTTP do processo.
 
 ## Uso de IA
 

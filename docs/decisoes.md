@@ -84,7 +84,7 @@ Uma análise faz no máximo duas chamadas, cada uma com a própria reserva. A se
 | Falha de conexão | sim | `llm_unavailable` | reserva mantida |
 | Demais 4xx | não | `llm_unavailable` | devolvido |
 | Recusa | não | `llm_refused` | custo real |
-| Saída cortada | não | `llm_invalid_output` | custo real |
+| Saída cortada ou motivo de parada não previsto | não | `llm_invalid_output` | custo real |
 | Prazo esgotado | não | `llm_timeout` | conforme o que se sabe da chamada |
 | Exceção não prevista do provedor | não | `llm_unavailable` | reserva mantida |
 
@@ -116,7 +116,22 @@ Limite: uma instrução maliciosa ainda pode piorar o texto do resumo ou das sug
 
 - que um modelo real siga o prompt, resista a instruções maliciosas ou escreva sugestões boas;
 - com que frequência um modelo real sai do contrato, recusa ou corta a resposta;
-- que os erros, os motivos de parada e o uso de tokens de um provedor real sejam traduzidos corretamente para a interface;
+- que o provedor real responda como o transporte falso, que segue a documentação e o SDK oficiais;
 - que cancelar a chamada local interrompa o processamento ou a cobrança no provedor.
 
 Eles provam o que a aplicação faz diante de cada um desses resultados.
+
+## 9. Adaptador da Anthropic
+
+O adaptador traduz a interface do provedor para o SDK oficial `anthropic` e de volta. Nenhum tipo ou exceção do SDK sai dele. O SDK só é importado com `LLM_PROVIDER=anthropic`.
+
+- **Uma chamada é um pedido HTTP.** `max_retries=0`: quem repete é o serviço, com uma reserva para cada chamada. O tempo limite do SDK (90 s por operação de rede) é maior que o prazo de 60 s do serviço, que continua sendo a regra.
+- **O destino é fixo.** O endereço está no código, então `ANTHROPIC_BASE_URL` não desvia o currículo. Redirecionamentos, que o SDK segue por padrão, ficam desligados: um 307 reenviaria os textos a outro endereço. Um proxy HTTP configurado no sistema continua valendo.
+- **A credencial é uma só.** A chave é passada explicitamente, e o SDK ignora as demais fontes. `ANTHROPIC_CUSTOM_HEADERS` impede a inicialização, porque poderia substituir a credencial em cada pedido.
+- **O esquema enviado é menor que o contrato.** A API responde 400 a `maxItems`, então ele sai do esquema enviado. `maxLength` fica: a API aceita, mas não aplica. A validação local continua cobrando tudo. A reserva conta o mesmo texto que é enviado, e um teste percorre o esquema e recusa palavra-chave fora da lista aceita.
+- **Motivo de parada desconhecido nunca é sucesso.** Vira `other`, que termina em `llm_invalid_output` sem nova tentativa, com o custo real acertado: nada indica que repetir o mesmo pedido ajudaria.
+- **Uso de tokens incompleto é desconhecido.** Se faltar a entrada ou a saída, a reserva é mantida. Os campos de cache somam na entrada, ao preço cheio; o pedido não usa cache.
+- **Resposta ilegível ou redirecionamento** conta como falha de conexão: não se sabe se houve cobrança, e a reserva é mantida.
+- **Logs.** Em DEBUG, o SDK registra o corpo do pedido. O adaptador fixa os loggers do SDK e do cliente HTTP em WARNING depois da importação, que é quando `ANTHROPIC_LOG` é lida. O rastreamento OpenTelemetry do SDK fica desligado.
+
+Os testes trocam só o transporte do cliente HTTP, e o SDK real monta o pedido e lê a resposta. Um bloqueio em toda a suíte faz falhar qualquer teste que alcance o transporte real do SDK ou tente resolver um endereço da Anthropic.
