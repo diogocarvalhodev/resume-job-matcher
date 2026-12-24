@@ -259,17 +259,23 @@ def test_close_reaches_the_transport_and_the_sdk_timeout_is_not_the_main_rule():
 
 
 LOG_SCRIPT = """
-import asyncio, logging, sys
+import logging, sys
 logging.basicConfig(level=logging.DEBUG)
-import anthropic
-if sys.argv[1] == "loggers":
-    for name in ("anthropic", "httpx2", "httpcore2"):
+import anthropic, httpx2
+if sys.argv[1] == "children":
+    for name in ("anthropic", "anthropic._base_client", "httpx2", "httpcore2.http11"):
         logging.getLogger(name).setLevel(logging.DEBUG)
 if sys.argv[1] == "control":
     logging.Logger.setLevel = lambda self, level: None
-from tests.unit.test_anthropic_provider import complete, failure, message
+from tests.unit.test_anthropic_provider import KEY, MARKER, complete, failure, message
+if sys.argv[1] == "children":
+    from app.llm.anthropic_provider import AnthropicProvider
+    AnthropicProvider(KEY)
+    for name in ("anthropic._base_client", "httpcore2.http11"):
+        assert not logging.getLogger(name).isEnabledFor(logging.INFO), name
 complete(message())
-complete(failure(500))
+complete(failure(400, text=MARKER))
+complete(httpx2.ConnectError(f"{MARKER} {KEY}"))
 logging.getLogger("app").debug("process is in DEBUG")
 """
 
@@ -284,7 +290,7 @@ def test_debug_logs_carry_neither_texts_nor_key(monkeypatch):
             stderr=subprocess.STDOUT,
             text=True,
         )
-        for mode in ("variable", "loggers", "control")
+        for mode in ("variable", "children", "control")
     }
     try:
         logs = {mode: process.communicate(timeout=60)[0] for mode, process in processes.items()}
@@ -294,9 +300,10 @@ def test_debug_logs_carry_neither_texts_nor_key(monkeypatch):
     for mode, text in logs.items():
         assert processes[mode].returncode == 0, text
         assert "process is in DEBUG" in text
-        assert KEY not in text
-        # Control: without the adapter's log levels, the same calls do log the text.
-        assert (MARKER in text) == (mode == "control")
+        # Control: without the adapter's log levels, the same calls do log both.
+        assert (MARKER in text, KEY in text) == (
+            (True, True) if mode == "control" else (False,) * 2
+        )
 
 
 def test_network_guard_catches_the_real_transport(network_attempts):

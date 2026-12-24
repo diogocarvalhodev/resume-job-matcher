@@ -33,9 +33,8 @@ class AnthropicProvider:
         if os.environ.get("ANTHROPIC_CUSTOM_HEADERS"):
             # The SDK would add them to every request, where they can replace the credential.
             raise ValueError("ANTHROPIC_CUSTOM_HEADERS is not supported; unset it")
-        # At DEBUG the SDK logs request bodies. Set after its import, which reads ANTHROPIC_LOG.
-        for name in ("anthropic", "httpx2", "httpcore2"):
-            logging.getLogger(name).setLevel(logging.WARNING)
+        # After the import of the SDK, which sets levels from ANTHROPIC_LOG.
+        _silence_sdk_loggers()
         # The SDK follows redirects by default, which would send the texts to another address.
         http_client = (
             anthropic.DefaultAsyncHttpxClient(follow_redirects=False)
@@ -151,3 +150,12 @@ def _read_usage(usage: object) -> TokenUsage | None:
 
 def _count(value: object) -> int | None:
     return value if type(value) is int and value >= 0 else None
+
+
+def _silence_sdk_loggers() -> None:
+    """At DEBUG these log the request body, and connection errors that may quote it."""
+    names = ("anthropic", "httpx2", "httpcore2")
+    # A level set on a child wins over the one of its parent.
+    children = [name for name in logging.root.manager.loggerDict if name.split(".")[0] in names]
+    for name in (*names, *children):
+        logging.getLogger(name).setLevel(logging.WARNING)
