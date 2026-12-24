@@ -547,6 +547,40 @@ def test_cancellation_does_not_carry_the_provider_exception(clean_database, capl
     assert statuses(clean_database) == ["reserved"]
 
 
+def test_cancellation_before_the_call_starts_does_not_call(clean_database):
+    provider = RecordingProvider()
+    service = make_service(clean_database, provider)
+    real_reserve = service._reserve
+
+    async def reserve_and_schedule_the_cancellation(*args):
+        usage_id = await real_reserve(*args)
+        # Queued before the provider task exists, so it runs before that task starts.
+        asyncio.get_running_loop().call_soon(asyncio.current_task().cancel, "stop")
+        return usage_id
+
+    service._reserve = reserve_and_schedule_the_cancellation
+    with pytest.raises(asyncio.CancelledError, match="^stop$"):
+        run(service.analyze(RESUME, JOB))
+
+    assert provider.requests == []
+    assert statuses(clean_database) == ["reserved"]
+    assert committed(clean_database) > 0
+
+
+def test_analysis_started_after_a_handled_cancellation_still_calls(clean_database):
+    provider = RecordingProvider(response())
+
+    async def scenario():
+        asyncio.current_task().cancel()
+        try:
+            await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            return await make_service(clean_database, provider).analyze(RESUME, JOB)
+
+    assert run(scenario()).summary == "Synthetic summary"
+    assert len(provider.requests) == 1
+
+
 @pytest.mark.parametrize(
     ("absorbed", "status"),
     [

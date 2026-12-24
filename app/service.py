@@ -230,10 +230,15 @@ class AnalysisService:
         deadline: float,
     ) -> _Call:
         loop = asyncio.get_running_loop()
+        analysis = asyncio.current_task()
+        assert analysis is not None  # a coroutine always runs in a task here
+        # Not zero if the caller is itself cleaning up after an earlier cancellation.
+        cancellations = analysis.cancelling()
 
         async def complete_in_time() -> LLMResponse | None:
-            # The reservation may have used up the time. Checked where the call really starts.
-            if loop.time() >= deadline:
+            # The reservation may have used up the time, or the analysis may have been cancelled
+            # while this task was queued. Checked where the call really starts.
+            if loop.time() >= deadline or analysis.cancelling() > cancellations:
                 return None
             return await self._provider.complete(request)
 
