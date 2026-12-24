@@ -321,6 +321,14 @@ class AnalysisService:
                     analysis_id,
                     attempt,
                 )
+            except Exception as error:
+                # Handled here because nobody may be waiting: asyncio would log it in full.
+                logger.error(
+                    "analysis_id=%s attempt=%d code=settlement_unexpected_error type=%s",
+                    analysis_id,
+                    attempt,
+                    type(error).__name__,
+                )
 
         work = asyncio.get_running_loop().run_in_executor(None, settle_and_log_failure)
         try:
@@ -329,7 +337,6 @@ class AnalysisService:
                 await asyncio.wait({work})
         except TimeoutError:
             return False
-        work.result()
         return True
 
     async def _load_cached(

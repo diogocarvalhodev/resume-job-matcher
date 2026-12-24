@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import json
 import logging
 import threading
@@ -759,6 +760,55 @@ def test_database_failure_in_the_settlement_keeps_the_result(clean_database, mon
     assert MARKER not in caplog.text
     assert statuses(clean_database) == ["reserved"]
     assert committed(clean_database) == reservation(provider.requests[0])
+
+
+def test_unexpected_failure_in_the_settlement_keeps_the_result(clean_database, monkeypatch, caplog):
+    monkeypatch.setattr(service_module, "settle", fail_with(RuntimeError(MARKER)))
+
+    result = analyze(clean_database, RecordingProvider(response()))
+    assert result.summary == "Synthetic summary"
+    assert "code=settlement_unexpected_error type=RuntimeError" in caplog.text
+    assert MARKER not in caplog.text
+    assert statuses(clean_database) == ["reserved"]
+
+
+@pytest.mark.parametrize("ending", ["deadline", "cancellation"])
+def test_unexpected_failure_after_nobody_waits_does_not_leak(
+    clean_database, monkeypatch, caplog, ending
+):
+    started, finish = threading.Event(), threading.Event()
+
+    def stuck_settle(*args, **kwargs):
+        started.set()
+        assert finish.wait(5)
+        raise RuntimeError(MARKER)
+
+    monkeypatch.setattr(service_module, "settle", stuck_settle)
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        service = make_service(clean_database, RecordingProvider(response("{broken")))
+        task = asyncio.create_task(service.analyze(RESUME, JOB))
+        try:
+            while not started.is_set():
+                await asyncio.sleep(0)
+            if ending == "deadline":
+                loop.advance(60)
+            else:
+                task.cancel()
+            with pytest.raises(LLMTimeoutError if ending == "deadline" else asyncio.CancelledError):
+                await task
+        finally:
+            finish.set()
+        while loop.threads_running:
+            await asyncio.sleep(0)
+
+    run(scenario())
+    gc.collect()  # asyncio reports an exception nobody retrieved when its future is destroyed.
+    assert "code=settlement_unexpected_error type=RuntimeError" in caplog.text
+    assert "never retrieved" not in caplog.text
+    assert MARKER not in caplog.text
+    assert statuses(clean_database) == ["reserved"]
 
 
 OBEDIENT = [
