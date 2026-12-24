@@ -179,6 +179,20 @@ def test_invalid_output_is_retried_with_the_same_request(clean_database, invalid
     assert cached_rows(clean_database) == [VALID]
 
 
+def test_each_attempt_is_settled_with_its_own_usage(clean_database):
+    usages = [TokenUsage(100, 20), TokenUsage(300, 40)]
+    provider = RecordingProvider(response("{broken", usage=usages[0]), response(usage=usages[1]))
+    analyze(clean_database, provider)
+
+    rows = usage_rows(clean_database)
+    assert [(row["input_tokens"], row["output_tokens"]) for row in rows] == [(100, 20), (300, 40)]
+    assert [row["cost_microusd"] for row in rows] == [140, 380]
+    assert [row["reserved_microusd"] for row in rows] == [
+        reservation(request) for request in provider.requests
+    ]
+    assert committed(clean_database) == 520
+
+
 @pytest.mark.parametrize("invalid", INVALID)
 def test_two_invalid_outputs_end_the_analysis(clean_database, invalid):
     provider = RecordingProvider(invalid, invalid, response())
