@@ -13,6 +13,8 @@ O tooling foi adaptado do projeto próprio `network-asset-monitor`: script de ch
 
 A estrutura de módulos, a metadata do SQLAlchemy, a documentação e o exemplo de configuração foram escritos para este projeto. A configuração do banco usa o mesmo padrão de leitura de variável de ambiente da infraestrutura reaproveitada.
 
+A fronteira HTTP adapta do `network-asset-monitor` a comparação da chave, a validação de `API_KEY`, o tratamento 422 sem eco, o desligamento do log de acesso e os parâmetros de conexão do engine. A contagem de bytes recebidos, as rotas e o resumo de uso foram escritos para este projeto.
+
 ## 3. O que fica fora da LLM e por quê
 
 A nota, os termos presentes, os termos ausentes e a remoção de contatos são código comum.
@@ -63,6 +65,10 @@ A fixture de PostgreSQL temporário dos testes foi adaptada de network-asset-mon
 O banco guarda somente a saída validada da LLM, o modelo, a versão do prompt e os horários de criação e expiração. A chave é um HMAC-SHA256 com a chave da API e os seis campos codificados em uma lista JSON de ordem fixa, incluindo os textos depois da remoção de contatos. A lista preserva os limites entre os campos, e a troca da chave da API muda o hash. O banco usa seu próprio relógio para determinar a validade. A gravação seguinte elimina registros vencidos, e existe uma operação para apagar todos. A validade padrão é de 24 horas. O resultado pode citar partes dos textos, e duas chamadas simultâneas iguais podem consumir orçamento separadamente.
 
 O contrato rejeita caracteres que o PostgreSQL não armazena em JSONB, como o caractere nulo e substitutos Unicode isolados. A validação oculta os valores recebidos nas mensagens de erro. Se uma saída antiga deixar de passar pelo contrato, a leitura considera o cache ausente. Erros do banco nas leituras e gravações expõem somente o código fixo `cache_database_error`, sem encadear o erro original do banco, pois ele pode incluir partes do resultado.
+
+A API exige `X-API-Key` em comparação de tempo constante antes de receber o corpo, com exceção da saúde e da documentação (`/docs` e `/openapi.json`). A chave precisa ter pelo menos 16 caracteres ASCII imprimíveis, sem espaços nas pontas. O Compose usa uma chave fictícia para uso local. Um middleware conta até 256 KiB de corpo recebido, independentemente de `Content-Length`, e recusa o excesso antes de acumulá-lo. A entrada tem limites de caracteres, recusa campos extras, textos em branco, nulos e substitutos Unicode isolados. Remoção de contatos e extração de termos rodam em threads.
+
+Respostas de erro trazem códigos fixos, inclusive na validação, sem nomes de campos enviados. O Uvicorn não registra URLs de acesso, e o logger do engine fica em WARNING porque DEBUG mostra linhas de resultado mesmo com parâmetros SQL ocultos. O engine testa conexões reutilizadas e limita a espera por conexão, a conexão inicial e cada comando SQL. `DELETE /cache` apaga os resultados, enquanto `GET /usage/summary` consulta o dia UTC e o provedor configurado em uma única instrução SQL, com o mesmo snapshot para comprometido, gasto conhecido, reservas em aberto e contagem por estado. O 429 de orçamento informa quantos segundos faltam até a meia-noite UTC.
 
 ## 7. Tentativas, prazo e falhas da LLM
 
