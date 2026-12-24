@@ -117,8 +117,9 @@ class AnalysisService:
         analysis_id = uuid4()
         model = self._settings.llm_model
         # Everything below uses the redacted texts: "github.com/..." must not count as GitHub.
-        resume, job = redact_contacts(resume_text), redact_contacts(job_text)
-        matching = match(resume, job)
+        resume = await asyncio.to_thread(redact_contacts, resume_text)
+        job = await asyncio.to_thread(redact_contacts, job_text)
+        matching = await asyncio.to_thread(match, resume, job)
         job_terms = matching.matched_terms + matching.missing_terms
         key_hash = cache_key(
             api_key=self._cache_secret,

@@ -1,11 +1,12 @@
 """Short, independent transactions for committing and settling usage."""
 
 import logging
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import Engine, func, insert, select, update
+from sqlalchemy import Date, Engine, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.models import LLMBudgetDay, LLMUsage
@@ -13,6 +14,52 @@ from app.db.models import LLMBudgetDay, LLMUsage
 logger = logging.getLogger(__name__)
 
 SettlementStatus = Literal["settled", "unknown", "refunded"]
+
+
+@dataclass(frozen=True)
+class UsageSummary:
+    day: date
+    provider: str
+    daily_budget_microusd: int
+    committed_microusd: int
+    spent_microusd: int
+    reserved_microusd: int
+    calls_by_status: dict[str, int]
+
+
+def usage_summary(engine: Engine, *, provider: str, daily_budget_microusd: int) -> UsageSummary:
+    # One statement uses one PostgreSQL snapshot and one UTC day, even across settlement
+    # or midnight. An untouched day still has a summary with zero values.
+    day = func.timezone("UTC", func.statement_timestamp()).cast(Date)
+    committed = (
+        select(LLMBudgetDay.committed_microusd)
+        .where(LLMBudgetDay.day == day, LLMBudgetDay.provider == provider)
+        .scalar_subquery()
+    )
+    statuses = ("reserved", "unknown", "settled", "refunded")
+    query = select(
+        day.label("day"),
+        func.coalesce(committed, 0).label("committed"),
+        func.coalesce(func.sum(LLMUsage.cost_microusd), 0).label("spent"),
+        func.coalesce(
+            func.sum(LLMUsage.reserved_microusd).filter(
+                LLMUsage.status.in_(("reserved", "unknown"))
+            ),
+            0,
+        ).label("reserved_amount"),
+        *(func.count().filter(LLMUsage.status == status).label(status) for status in statuses),
+    ).where(LLMUsage.day == day, LLMUsage.provider == provider)
+    with engine.connect() as connection:
+        row = connection.execute(query).mappings().one()
+    return UsageSummary(
+        day=row["day"],
+        provider=provider,
+        daily_budget_microusd=daily_budget_microusd,
+        committed_microusd=int(row["committed"]),
+        spent_microusd=int(row["spent"]),
+        reserved_microusd=int(row["reserved_amount"]),
+        calls_by_status={status: row[status] for status in statuses},
+    )
 
 
 def reserve(
