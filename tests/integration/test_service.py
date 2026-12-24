@@ -338,6 +338,8 @@ def test_deadline_in_the_first_attempt_is_not_retried(clean_database):
         (failure("connection"), "unknown"),
         (RuntimeError(MARKER), "unknown"),
         (response(), "settled"),
+        (failure("rate_limited"), "refunded"),
+        (failure("rejected"), "refunded"),
     ],
 )
 def test_provider_that_hides_the_cancellation_still_times_out(clean_database, late, status):
@@ -380,6 +382,87 @@ def test_deadline_during_the_reservation_does_not_call(clean_database, monkeypat
     assert provider.requests == []
 
 
+def test_reservation_that_ends_at_the_deadline_does_not_call(clean_database):
+    provider = RecordingProvider()
+    service = make_service(clean_database, provider)
+    real_reserve = service._reserve
+
+    async def reserve_until_the_deadline(*args):
+        # The state of the race: the task resumes before the timer that would cancel it.
+        usage_id = await real_reserve(*args)
+        asyncio.get_running_loop().advance(60)
+        return usage_id
+
+    service._reserve = reserve_until_the_deadline
+    with pytest.raises(LLMTimeoutError):
+        run(service.analyze(RESUME, JOB))
+
+    assert provider.requests == []
+    assert statuses(clean_database) == ["unknown"]
+
+
+@pytest.mark.parametrize("answer", [response(), response("{broken")])
+def test_answer_after_the_deadline_is_refused_even_without_yielding(clean_database, answer):
+    calls = []
+
+    class Blocking(FakeProvider):
+        async def complete(self, request):
+            calls.append(request)
+            asyncio.get_running_loop().advance(61)
+            return answer
+
+    with pytest.raises(LLMTimeoutError):
+        analyze(clean_database, Blocking())
+
+    assert len(calls) == 1
+    assert statuses(clean_database) == ["settled"]
+    assert committed(clean_database) == REAL_COST
+    assert cached_rows(clean_database) == []
+
+
+def test_deadline_reached_during_the_validation_refuses_the_answer(clean_database, monkeypatch):
+    real_parse = service_module.parse_llm_output
+
+    def slow_parse(*args):
+        asyncio.get_running_loop().advance(60)
+        return real_parse(*args)
+
+    monkeypatch.setattr(service_module, "parse_llm_output", slow_parse)
+    with pytest.raises(LLMTimeoutError):
+        analyze(clean_database, RecordingProvider(response()))
+
+    assert statuses(clean_database) == ["settled"]
+    assert cached_rows(clean_database) == []
+
+
+def test_stuck_settlement_between_attempts_respects_the_deadline(clean_database, monkeypatch):
+    provider = RecordingProvider(response("{broken"), response())
+    real_settle = service_module.settle
+    finish = threading.Event()
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+
+        def stuck_settle(*args, **kwargs):
+            loop.call_soon_threadsafe(loop.advance, 60)
+            assert finish.wait(5)
+            return real_settle(*args, **kwargs)
+
+        monkeypatch.setattr(service_module, "settle", stuck_settle)
+        try:
+            with pytest.raises(LLMTimeoutError):
+                await make_service(clean_database, provider).analyze(RESUME, JOB)
+            assert not finish.is_set()
+            assert statuses(clean_database) == ["reserved"]
+        finally:
+            finish.set()
+
+    run(scenario())  # Closing the loop waits for the thread, which settles by itself.
+    assert len(provider.requests) == 1
+    assert statuses(clean_database) == ["settled"]
+    assert committed(clean_database) == REAL_COST
+
+
 def test_slow_settlement_does_not_start_an_attempt_after_the_deadline(clean_database, monkeypatch):
     provider = RecordingProvider(response("{broken"), response())
     real_settle = service_module.settle
@@ -415,6 +498,73 @@ def test_cancellation_interrupts_the_call_and_keeps_the_reservation(clean_databa
     assert (len(provider.requests), provider.interrupted) == (1, 1)
     assert statuses(clean_database) == ["reserved"]
     assert committed(clean_database) == reservation(provider.requests[0])
+
+
+async def cancel_during_the_call(service, called):
+    task = asyncio.create_task(service.analyze(RESUME, JOB))
+    while not called():
+        await asyncio.sleep(0)
+    task.cancel("stop")
+    try:
+        await task
+    except asyncio.CancelledError as error:
+        assert task.cancelled()
+        return error
+    pytest.fail("the cancellation was absorbed")
+
+
+def test_cancellation_does_not_carry_the_provider_exception(clean_database, caplog):
+    waiting = []
+
+    class Recovering(FakeProvider):
+        async def complete(self, request):
+            try:
+                raise RuntimeError(MARKER)
+            except RuntimeError:
+                waiting.append(request)
+                await asyncio.sleep(50)
+
+    service = make_service(clean_database, Recovering())
+    error = run(cancel_during_the_call(service, lambda: waiting))
+
+    assert error.args == ("stop",)
+    assert_clean(error, caplog)
+    assert "Recovering" not in "".join(traceback.format_exception(error))
+    assert statuses(clean_database) == ["reserved"]
+
+
+@pytest.mark.parametrize(
+    ("absorbed", "status"),
+    [
+        (response("{broken"), "settled"),
+        (response(), "settled"),
+        (failure("rate_limited"), "refunded"),
+        (failure("connection"), "reserved"),
+        (RuntimeError(MARKER), "reserved"),
+    ],
+)
+def test_absorbed_cancellation_still_ends_the_analysis(clean_database, caplog, absorbed, status):
+    class Absorbing(RecordingProvider):
+        async def complete(self, request):
+            try:
+                return await super().complete(request)
+            except asyncio.CancelledError:
+                if isinstance(absorbed, Exception):
+                    raise absorbed from None
+                return absorbed
+
+    provider = Absorbing(response(), response(), delays=[50])
+    service = make_service(clean_database, provider)
+    error = run(cancel_during_the_call(service, lambda: provider.requests))
+
+    assert_clean(error, caplog)
+    assert len(provider.requests) == 1
+    assert statuses(clean_database) == [status]
+    kept = reservation(provider.requests[0])
+    assert (
+        committed(clean_database) == {"settled": REAL_COST, "refunded": 0, "reserved": kept}[status]
+    )
+    assert cached_rows(clean_database) == []
 
 
 def test_no_transaction_is_open_during_the_call(clean_database):

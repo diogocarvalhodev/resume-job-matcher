@@ -6,7 +6,7 @@ would keep it in __context__, and it may quote the resume or the LLM output.
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
@@ -24,6 +24,7 @@ from app.llm.prompt import PROMPT_VERSION, build_request
 from app.llm.provider import (
     LLMProvider,
     LLMRequest,
+    LLMResponse,
     ProviderError,
     ProviderErrorKind,
     StopReason,
@@ -98,6 +99,8 @@ class _Call:
     outcome: LLMOutput | _Failure
     status: SettlementStatus
     usage: TokenUsage | None = None
+    # Arguments of the CancelledError received from outside. The exception itself is not kept.
+    cancelled: tuple[object, ...] | None = None
 
 
 class AnalysisService:
@@ -162,16 +165,22 @@ class AnalysisService:
             started = loop.time()
             call = await self._call(analysis_id, request, job_terms, deadline)
             latency_ms = round((loop.time() - started) * 1000)
-            await self._settle(analysis_id, attempt, usage_id, call, latency_ms)
+            if call.cancelled is not None:
+                if call.status != "unknown":
+                    await self._settle(analysis_id, attempt, usage_id, call, latency_ms, deadline)
+                raise asyncio.CancelledError(*call.cancelled)
             if isinstance(call.outcome, LLMOutput):
+                await self._settle(analysis_id, attempt, usage_id, call, latency_ms)
                 return call.outcome
             failure = call.outcome
-            if not failure.retry or attempt == MAX_ATTEMPTS:
+            if not failure.retry or attempt == MAX_ATTEMPTS or not _fits(failure, deadline):
+                await self._settle(analysis_id, attempt, usage_id, call, latency_ms)
                 raise failure.error
-            if failure.wait_s:
-                if failure.wait_s >= deadline - loop.time():
-                    raise failure.error
-                await asyncio.sleep(failure.wait_s)
+            if not await self._settle(analysis_id, attempt, usage_id, call, latency_ms, deadline):
+                raise LLMTimeoutError()
+            if not _fits(failure, deadline):
+                raise failure.error
+            await asyncio.sleep(failure.wait_s)
             attempt += 1
 
     async def _reserve(
@@ -220,46 +229,50 @@ class AnalysisService:
         job_terms: tuple[str, ...],
         deadline: float,
     ) -> _Call:
-        scope = asyncio.timeout_at(deadline)
-        try:
-            async with scope:
-                response = await self._provider.complete(request)
-        except ProviderError as error:
-            # A provider may translate the cancellation caused by the deadline.
-            if scope.expired():
-                return _Call(_Failure(LLMTimeoutError()), "unknown")
-            return _provider_failure(error)
-        except Exception as error:
-            if scope.expired():
-                return _Call(_Failure(LLMTimeoutError()), "unknown")
-            # A defect in the provider: only the type is safe to log.
-            logger.error(
-                "llm_unexpected_error analysis_id=%s type=%s", analysis_id, type(error).__name__
-            )
-            return _Call(_Failure(LLMUnavailableError()), "unknown")
+        loop = asyncio.get_running_loop()
 
-        status: SettlementStatus = "unknown" if response.usage is None else "settled"
-        outcome: LLMOutput | _Failure
-        if scope.expired():
-            # The provider ignored the cancellation: the cost is known, the answer is late.
-            return _Call(_Failure(LLMTimeoutError()), status, response.usage)
-        match response.stop_reason:
-            case StopReason.REFUSAL:
-                outcome = _Failure(LLMRefusedError())
-            case StopReason.MAX_TOKENS:
-                outcome = _Failure(LLMInvalidOutputError())
-            case StopReason.SCHEMA_ENFORCEMENT_FAILED:
-                outcome = _Failure(LLMInvalidOutputError(), retry=True)
-            case StopReason.COMPLETE:
-                try:
-                    outcome = parse_llm_output(response.text, job_terms)
-                except ValidationError:
-                    outcome = _Failure(LLMInvalidOutputError(), retry=True)
-        return _Call(outcome, status, response.usage)
+        async def complete_in_time() -> LLMResponse | None:
+            # The reservation may have used up the time. Checked where the call really starts.
+            if loop.time() >= deadline:
+                return None
+            return await self._provider.complete(request)
+
+        # In its own task, whatever the provider raises, even while being cancelled, stays there:
+        # a cancellation from outside reaches this coroutine clean, and cannot be absorbed.
+        task = asyncio.create_task(complete_in_time())
+        cancelled: tuple[object, ...] | None = None
+        timed_out = False
+        try:
+            async with asyncio.timeout_at(deadline):
+                await asyncio.wait({task})
+        except TimeoutError:
+            timed_out = True
+        except asyncio.CancelledError as error:
+            cancelled = error.args
+        while not task.done():
+            task.cancel()
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError as error:
+                cancelled = error.args
+
+        call = _read_call(analysis_id, task, job_terms)
+        # One rule for every outcome: after the deadline the analysis fails, and what is known
+        # about the cost still counts. The timer may fire just before the clock gets there.
+        if timed_out or loop.time() >= deadline:
+            call = replace(call, outcome=_Failure(LLMTimeoutError()))
+        return replace(call, cancelled=cancelled)
 
     async def _settle(
-        self, analysis_id: UUID, attempt: int, usage_id: UUID, call: _Call, latency_ms: int
-    ) -> None:
+        self,
+        analysis_id: UUID,
+        attempt: int,
+        usage_id: UUID,
+        call: _Call,
+        latency_ms: int,
+        deadline: float | None = None,
+    ) -> bool:
+        """Return False if the deadline passed first. The thread then finishes by itself."""
         usage = call.usage
         cost: int | None = None
         if usage is not None:
@@ -284,22 +297,35 @@ class AnalysisService:
             output_tokens,
             latency_ms,
         )
+
+        def settle_and_log_failure() -> None:
+            try:
+                settle(
+                    self._engine,
+                    usage_id,
+                    status=call.status,
+                    cost_microusd=cost,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    latency_ms=latency_ms,
+                )
+            except SQLAlchemyError:
+                # The reservation stays counted, which is the safe side.
+                logger.error(
+                    "analysis_id=%s attempt=%d code=settlement_database_error",
+                    analysis_id,
+                    attempt,
+                )
+
+        work = asyncio.get_running_loop().run_in_executor(None, settle_and_log_failure)
         try:
-            await asyncio.to_thread(
-                settle,
-                self._engine,
-                usage_id,
-                status=call.status,
-                cost_microusd=cost,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                latency_ms=latency_ms,
-            )
-        except SQLAlchemyError:
-            # The reservation stays counted, which is the safe side.
-            logger.error(
-                "analysis_id=%s attempt=%d code=settlement_database_error", analysis_id, attempt
-            )
+            async with asyncio.timeout_at(deadline):
+                # Unlike awaiting it, wait() does not cancel work still queued for a thread.
+                await asyncio.wait({work})
+        except TimeoutError:
+            return False
+        work.result()
+        return True
 
     async def _load_cached(
         self, analysis_id: UUID, key_hash: str, job_terms: tuple[str, ...]
@@ -323,6 +349,46 @@ class AnalysisService:
             )
         except CacheDatabaseError as error:
             logger.warning("cache_write_failed analysis_id=%s code=%s", analysis_id, error)
+
+
+def _fits(failure: _Failure, deadline: float) -> bool:
+    """Whether the wait fits. Without a wait, the next reservation checks the deadline."""
+    return not failure.wait_s or failure.wait_s < deadline - asyncio.get_running_loop().time()
+
+
+def _read_call(
+    analysis_id: UUID, task: asyncio.Task[LLMResponse | None], job_terms: tuple[str, ...]
+) -> _Call:
+    if task.cancelled():
+        return _Call(_Failure(LLMUnavailableError()), "unknown")
+    error = task.exception()
+    if isinstance(error, ProviderError):
+        return _provider_failure(error)
+    if error is not None:
+        # A defect in the provider: only the type is safe to log.
+        logger.error(
+            "llm_unexpected_error analysis_id=%s type=%s", analysis_id, type(error).__name__
+        )
+        return _Call(_Failure(LLMUnavailableError()), "unknown")
+    response = task.result()
+    if response is None:
+        return _Call(_Failure(LLMTimeoutError()), "unknown")
+
+    status: SettlementStatus = "unknown" if response.usage is None else "settled"
+    outcome: LLMOutput | _Failure
+    match response.stop_reason:
+        case StopReason.REFUSAL:
+            outcome = _Failure(LLMRefusedError())
+        case StopReason.MAX_TOKENS:
+            outcome = _Failure(LLMInvalidOutputError())
+        case StopReason.SCHEMA_ENFORCEMENT_FAILED:
+            outcome = _Failure(LLMInvalidOutputError(), retry=True)
+        case StopReason.COMPLETE:
+            try:
+                outcome = parse_llm_output(response.text, job_terms)
+            except ValidationError:
+                outcome = _Failure(LLMInvalidOutputError(), retry=True)
+    return _Call(outcome, status, response.usage)
 
 
 def _provider_failure(error: ProviderError) -> _Call:
